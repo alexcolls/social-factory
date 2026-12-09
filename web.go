@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/hmac"
 	"crypto/sha256"
+	"crypto/subtle"
 	"embed"
 	"encoding/base64"
 	"errors"
@@ -35,15 +36,23 @@ var tmpl = template.Must(template.New("").Funcs(template.FuncMap{
 
 func (a *App) routes() http.Handler {
 	m := http.NewServeMux()
-	m.HandleFunc("GET /login", func(w http.ResponseWriter, r *http.Request) { render(w, "login", nil) })
+	m.HandleFunc("GET /login", func(w http.ResponseWriter, r *http.Request) { a.authPage(w, "login", "") })
 	m.HandleFunc("POST /login", func(w http.ResponseWriter, r *http.Request) {
 		if !a.login(w, r.FormValue("email"), r.FormValue("password")) {
 			w.WriteHeader(http.StatusUnauthorized)
-			render(w, "login", "Wrong email or password.")
+			a.authPage(w, "login", "Wrong email or password.")
 			return
 		}
 		http.Redirect(w, r, "/", http.StatusSeeOther)
 	})
+	m.HandleFunc("GET /signup", func(w http.ResponseWriter, r *http.Request) {
+		if a.cfg.SignupCode == "" {
+			http.NotFound(w, r)
+			return
+		}
+		a.authPage(w, "signup", "")
+	})
+	m.HandleFunc("POST /signup", a.signup)
 	m.HandleFunc("POST /logout", func(w http.ResponseWriter, r *http.Request) {
 		a.logout(w, r)
 		http.Redirect(w, r, "/login", http.StatusSeeOther)
@@ -429,4 +438,37 @@ func (a *App) media(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	http.ServeFile(w, r, path)
+}
+
+func (a *App) authPage(w http.ResponseWriter, mode, msg string) {
+	render(w, "login", map[string]any{"Mode": mode, "Error": msg, "Signup": a.cfg.SignupCode != ""})
+}
+
+// signup needs the operator's invite code: every owner spends the server's OpenRouter and Higgsfield credit.
+func (a *App) signup(w http.ResponseWriter, r *http.Request) {
+	if a.cfg.SignupCode == "" {
+		http.NotFound(w, r)
+		return
+	}
+	fail := func(code int, msg string) {
+		w.WriteHeader(code)
+		a.authPage(w, "signup", msg)
+	}
+	// One shared counter for wrong codes: guessing is slowed for everyone, real codes still work after the window.
+	if lockedOut("signup-code", time.Now(), false) {
+		fail(http.StatusTooManyRequests, "Too many wrong invite codes. Try again in 15 minutes.")
+		return
+	}
+	if subtle.ConstantTimeCompare([]byte(r.FormValue("code")), []byte(a.cfg.SignupCode)) != 1 {
+		lockedOut("signup-code", time.Now(), true)
+		fail(http.StatusForbidden, "Wrong invite code.")
+		return
+	}
+	email, pw := r.FormValue("email"), r.FormValue("password")
+	if err := a.addOwner(email, pw, false); err != nil {
+		fail(http.StatusBadRequest, err.Error())
+		return
+	}
+	a.login(w, email, pw)
+	http.Redirect(w, r, "/", http.StatusSeeOther)
 }

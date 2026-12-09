@@ -21,6 +21,7 @@ import (
 
 type Config struct {
 	Addr, DataDir, BaseURL   string
+	SignupCode               string // empty: signup is off, owners only come from `adduser`
 	Key                      []byte
 	DefaultLLM, DefaultVideo string
 }
@@ -58,6 +59,7 @@ func run(cmd string, args []string) error {
 		BaseURL:      strings.TrimRight(env("BASE_URL", "http://localhost:8080"), "/"),
 		DefaultLLM:   env("DEFAULT_LLM_MODEL", "anthropic/claude-sonnet-5.5"),
 		DefaultVideo: env("DEFAULT_VIDEO_MODEL", "kling-video/v3.0/pro/text-to-video"),
+		SignupCode:   os.Getenv("SIGNUP_CODE"),
 	}
 	if err := os.MkdirAll(filepath.Join(cfg.DataDir, "clips"), 0o700); err != nil {
 		return err
@@ -80,7 +82,7 @@ func run(cmd string, args []string) error {
 		if err != nil && pw == "" {
 			return err
 		}
-		if err := a.addOwner(args[0], strings.TrimRight(pw, "\r\n")); err != nil {
+		if err := a.addOwner(args[0], strings.TrimRight(pw, "\r\n"), true); err != nil {
 			return err
 		}
 		fmt.Fprintln(os.Stderr, "owner saved:", args[0])

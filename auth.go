@@ -7,6 +7,7 @@ import (
 	"database/sql"
 	"errors"
 	"net/http"
+	"net/mail"
 	"strings"
 	"sync"
 	"time"
@@ -19,17 +20,34 @@ const sessionTTL = 30 * 24 * time.Hour
 
 var dummyHash, _ = bcrypt.GenerateFromPassword([]byte("timing-equalizer"), bcrypt.DefaultCost)
 
-func (a *App) addOwner(email, password string) error {
-	if len(password) < 10 {
-		return errors.New("password must be at least 10 characters")
+var errEmailTaken = errors.New("that email is already registered")
+
+// addOwner creates an owner. replace (CLI only) resets an existing owner's password;
+// signup never does, so it can't take over an account.
+func (a *App) addOwner(email, password string, replace bool) error {
+	email = strings.ToLower(strings.TrimSpace(email))
+	if addr, err := mail.ParseAddress(email); err != nil || addr.Address != email {
+		return errors.New("not a valid email address")
+	}
+	if len(password) < 10 || len(password) > 72 { // bcrypt ignores bytes past 72
+		return errors.New("password must be 10–72 characters")
 	}
 	hash, err := bcrypt.GenerateFromPassword([]byte(password), bcrypt.DefaultCost)
 	if err != nil {
 		return err
 	}
-	_, err = a.db.Exec(`INSERT INTO owners(email, pw_hash) VALUES(?, ?)
-		ON CONFLICT(email) DO UPDATE SET pw_hash=excluded.pw_hash`, strings.ToLower(strings.TrimSpace(email)), hash)
-	return err
+	q := `INSERT INTO owners(email, pw_hash) VALUES(?, ?) ON CONFLICT(email) DO NOTHING`
+	if replace {
+		q = `INSERT INTO owners(email, pw_hash) VALUES(?, ?) ON CONFLICT(email) DO UPDATE SET pw_hash=excluded.pw_hash`
+	}
+	res, err := a.db.Exec(q, email, hash)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return errEmailTaken
+	}
+	return nil
 }
 
 // failures counts recent failed logins per email; after maxFailures the email is locked for failWindow.

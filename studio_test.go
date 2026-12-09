@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -215,14 +216,14 @@ func TestSlotOpenSpreadsPosts(t *testing.T) {
 func TestOwnersAreIsolated(t *testing.T) {
 	f := newFakeAPIs(t)
 	a, _ := newTestApp(t, f)
-	if err := a.addOwner("a@x", "password-a-123"); err != nil {
+	if err := a.addOwner("a@x.io", "password-a-123", false); err != nil {
 		t.Fatal(err)
 	}
-	if err := a.addOwner("b@x", "password-b-123"); err != nil {
+	if err := a.addOwner("b@x.io", "password-b-123", false); err != nil {
 		t.Fatal(err)
 	}
 	var ownerA int64
-	a.db.QueryRow(`SELECT id FROM owners WHERE email='a@x'`).Scan(&ownerA)
+	a.db.QueryRow(`SELECT id FROM owners WHERE email='a@x.io'`).Scan(&ownerA)
 	acc := newAccount(t, a, ownerA)
 	path := filepath.Join(a.cfg.DataDir, "clips", "9.mp4")
 	os.WriteFile(path, []byte("fake-mp4"), 0o600)
@@ -247,17 +248,17 @@ func TestOwnersAreIsolated(t *testing.T) {
 		resp.Body.Close()
 		return resp.StatusCode
 	}
-	if a.login(httptest.NewRecorder(), "a@x", "wrong-password") {
+	if a.login(httptest.NewRecorder(), "a@x.io", "wrong-password") {
 		t.Fatal("wrong password accepted")
 	}
 	for range maxFailures {
-		a.login(httptest.NewRecorder(), "b@x", "guess")
+		a.login(httptest.NewRecorder(), "b@x.io", "guess")
 	}
-	if a.login(httptest.NewRecorder(), "b@x", "password-b-123") {
+	if a.login(httptest.NewRecorder(), "b@x.io", "password-b-123") {
 		t.Fatal("login allowed after too many failures")
 	}
 	failures.m = map[string][]time.Time{}
-	ca, cb := login("a@x", "password-a-123"), login("b@x", "password-b-123")
+	ca, cb := login("a@x.io", "password-a-123"), login("b@x.io", "password-b-123")
 	accPath, vidPath := "/accounts/"+itoa(acc.ID), "/clips/"+itoa(clipID)+"/video"
 	if s := get(ca, accPath); s != 200 {
 		t.Fatalf("owner A account page: %d", s)
@@ -285,3 +286,39 @@ func TestOwnersAreIsolated(t *testing.T) {
 }
 
 func itoa(n int64) string { return strconv.FormatInt(n, 10) }
+
+func TestSignupNeedsInviteAndCantTakeOverEmails(t *testing.T) {
+	f := newFakeAPIs(t)
+	a, _ := newTestApp(t, f)
+	srv := httptest.NewServer(a.routes())
+	defer srv.Close()
+	noFollow := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	post := func(code, email, pw string) int {
+		resp, err := noFollow.PostForm(srv.URL+"/signup", url.Values{"code": {code}, "email": {email}, "password": {pw}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		return resp.StatusCode
+	}
+	if s := post("anything", "new@x.io", "long-enough-pw"); s != 404 {
+		t.Fatalf("signup without SIGNUP_CODE: %d, want 404", s)
+	}
+	a.cfg.SignupCode = "invite-123"
+	if err := a.addOwner("taken@x.io", "original-password", false); err != nil {
+		t.Fatal(err)
+	}
+	if s := post("wrong", "new@x.io", "long-enough-pw"); s != 403 {
+		t.Errorf("wrong code: %d, want 403", s)
+	}
+	if s := post("invite-123", "new@x.io", "long-enough-pw"); s != 303 {
+		t.Errorf("valid signup: %d, want 303", s)
+	}
+	if s := post("invite-123", "taken@x.io", "attacker-password"); s != 400 {
+		t.Errorf("signup over existing email: %d, want 400", s)
+	}
+	if !a.login(httptest.NewRecorder(), "taken@x.io", "original-password") {
+		t.Error("existing owner's password was changed by signup")
+	}
+	failures.m = map[string][]time.Time{}
+}
