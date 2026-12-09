@@ -1,0 +1,13 @@
+# Reviewers requested automatically on every pull request that touches a matching path.
+
+*                       @alexcolls
+
+# Secrets handling, sessions and the signed media links.
+/internal/auth/         @alexcolls
+/internal/server/connect.go @alexcolls
+/internal/server/media.go   @alexcolls
+
+# The pipeline, the release rules and the image.
+/.github/               @alexcolls
+/.releaserc.json        @alexcolls
+/Dockerfile             @alexcolls

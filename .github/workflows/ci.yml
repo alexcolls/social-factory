@@ -1,0 +1,73 @@
+# The test gate. The jobs are separate so a red check says which lane broke, and they run in parallel.
+# `release.yml` waits for this workflow to go green on a push to main before it cuts a version.
+name: ci
+
+on:
+  pull_request:
+    # ready_for_review is not in the default activity types; without it a draft turned ready never runs.
+    types: [opened, synchronize, reopened, ready_for_review]
+    branches: [main]
+  push:
+    branches: [main]
+
+# A new push cancels the pull request run it superseded. Runs on main always finish: release keys off them.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+permissions:
+  contents: read
+
+jobs:
+  lint:
+    name: lint
+    if: github.event_name == 'push' || github.event.pull_request.draft == false
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: go.sum
+
+      - name: gofmt
+        run: make fmt-check
+
+      - name: go vet
+        run: make vet
+
+      - name: golangci-lint
+        uses: golangci/golangci-lint-action@v9
+        with:
+          version: v2.14.0
+
+      - name: go mod tidy is current
+        run: |
+          go mod tidy
+          git diff --exit-code -- go.mod go.sum \
+            || { echo "::error::go.mod/go.sum are stale; run 'go mod tidy' and commit"; exit 1; }
+
+  # Hermetic: every outside API is an httptest server, and SQLite runs in a temp dir.
+  test:
+    name: test
+    if: github.event_name == 'push' || github.event.pull_request.draft == false
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: go.sum
+
+      - name: go test -race
+        run: make test
+
+  # The image compose.yml runs. Built, not pushed: a broken Dockerfile fails here instead of on the server.
+  image:
+    name: image
+    if: github.event_name == 'push' || github.event.pull_request.draft == false
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: docker build
+        run: docker build -t the-social-factory:ci .

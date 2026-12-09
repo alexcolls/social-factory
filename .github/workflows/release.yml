@@ -1,0 +1,83 @@
+# Versions, tags, CHANGELOG.md and the GitHub Release, all derived from the Conventional Commits
+# since the last tag. Nothing here is hand-maintained; no pull request ever bumps a version.
+#
+# It runs after `ci` goes green on a push to main, never on a red run.
+name: release
+
+on:
+  workflow_run:
+    workflows: [ci]
+    types: [completed]
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  release:
+    name: release
+    # workflow_run fires on failure too, and for pull request runs: only a green push releases.
+    if: >-
+      github.event.workflow_run.conclusion == 'success'
+      && github.event.workflow_run.event == 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    concurrency:
+      group: release
+      cancel-in-progress: false
+    # semantic-release pushes the changelog commit and the tag, and opens an issue if it fails.
+    permissions:
+      contents: write
+      issues: write
+      pull-requests: write
+    env:
+      TESTED_SHA: ${{ github.event.workflow_run.head_sha }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          # The branch, not the tested SHA: semantic-release commits the changelog onto it.
+          ref: main
+          # Full history and tags: semantic-release derives every version from them.
+          fetch-depth: 0
+
+      # A push that landed while ci was running has its own ci run, and that run will release it.
+      - name: Refuse to release an untested tip
+        run: |
+          tip="$(git rev-parse HEAD)"
+          if [ "$tip" != "$TESTED_SHA" ]; then
+            echo "::notice::main is at $tip, ahead of the tested $TESTED_SHA; its own run will release."
+            echo 'skip=true' >> "$GITHUB_ENV"
+          fi
+
+      # Without a v* tag semantic-release calls this a first release and jumps straight to 1.0.0.
+      # Tagging the tip we start from makes the first real release a normal bump over v0.1.0.
+      - name: Ensure a release baseline exists
+        if: env.skip != 'true'
+        run: |
+          if [ -n "$(git tag --list 'v*')" ]; then
+            echo "already released, no baseline needed"
+            exit 0
+          fi
+          echo "tagging v0.1.0 at $(git rev-parse --short HEAD) as the release baseline"
+          git tag v0.1.0
+          git push origin v0.1.0
+
+      - if: env.skip != 'true'
+        uses: actions/setup-node@v7
+        with:
+          node-version: 24
+
+      # changelog, exec (README badge) and git are the plugins semantic-release doesn't bundle. The
+      # conventionalcommits preset is what gives every commit type its own changelog heading.
+      - name: semantic-release
+        if: env.skip != 'true'
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          npx --yes \
+            -p semantic-release@25 \
+            -p @semantic-release/changelog@7 \
+            -p @semantic-release/exec@7 \
+            -p @semantic-release/git@11 \
+            -p conventional-changelog-conventionalcommits@9 \
+            semantic-release
