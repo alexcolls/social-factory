@@ -1,0 +1,160 @@
+{{define "head"}}<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Social Factory</title>
+<style>
+:root{color-scheme:light dark;--line:#8884;--muted:#888}
+body{font:15px/1.5 system-ui,sans-serif;max-width:1100px;margin:0 auto;padding:1rem}
+header{display:flex;gap:1rem;align-items:center;border-bottom:1px solid var(--line);padding-bottom:.5rem;margin-bottom:1rem}
+header form{margin-left:auto}
+a{color:inherit}
+nav a{margin-right:1rem}nav a[aria-current]{font-weight:700}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(260px,1fr));gap:1rem}
+.card{border:1px solid var(--line);border-radius:8px;padding:.75rem}
+video{width:100%;aspect-ratio:9/16;background:#000;border-radius:6px}
+label{display:block;margin:.4rem 0}
+input:not([type=checkbox]),textarea,select{width:100%;box-sizing:border-box;font:inherit;padding:.3rem}
+textarea{min-height:4rem}
+.row{display:flex;gap:.5rem;flex-wrap:wrap}.row>*{flex:1}
+.muted{color:var(--muted);font-size:.9em}
+.err{background:#c003;border:1px solid #c008;padding:.5rem;border-radius:6px}
+.ok{color:#2a2}.bad{color:#d33}
+button{font:inherit;padding:.3rem .8rem;cursor:pointer}
+fieldset{border:1px solid var(--line);border-radius:6px}
+</style></head><body>
+<header><strong><a href="/">Social Factory</a></strong>
+<form method="post" action="/logout"><button>Log out</button></form></header>
+{{end}}
+
+{{define "foot"}}</body></html>{{end}}
+
+{{define "login"}}<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Log in</title>
+<style>:root{color-scheme:light dark}body{font:15px system-ui,sans-serif;max-width:320px;margin:15vh auto}input,button{width:100%;margin:.3rem 0;padding:.4rem;font:inherit;box-sizing:border-box}</style>
+</head><body>
+<h1>Social Factory</h1>
+{{if .}}<p role="alert">{{.}}</p>{{end}}
+<form method="post" action="/login">
+<label>Email <input name="email" type="email" autocomplete="username" required></label>
+<label>Password <input name="password" type="password" autocomplete="current-password" required></label>
+<button>Log in</button>
+</form></body></html>{{end}}
+
+{{define "home"}}{{template "head"}}
+<h1>Accounts</h1>
+<div class="grid">
+{{range .}}<a class="card" href="/accounts/{{.ID}}"><strong>{{.Name}}</strong><br><span class="muted">{{.Niche}}{{if not .Active}} · paused{{end}}</span></a>{{end}}
+</div>
+<h2>New account</h2>
+<form method="post" action="/accounts" class="row" style="max-width:500px">
+<input name="name" placeholder="Account name" required aria-label="Account name"><button>Create</button>
+</form>
+{{template "foot"}}{{end}}
+
+{{define "account"}}{{template "head"}}
+{{$a := .Account}}
+<h1>{{$a.Name}}{{if not $a.Active}} <span class="muted">(paused)</span>{{end}}</h1>
+<p class="muted">Today: {{.Usage.GeneratedToday}}/{{$a.GenPerDay}} clips generated · ${{printf "%.2f" .Usage.SpentToday}} of ${{printf "%.2f" $a.DailyBudgetUSD}} spent · {{.Usage.Pending}} waiting for review</p>
+<nav>
+{{range $t := (list "queue" "drive" "inbox" "history" "settings")}}<a href="/accounts/{{$a.ID}}?tab={{$t}}"{{if eq $t $.Tab}} aria-current="page"{{end}}>{{$t}}</a>{{end}}
+</nav>
+{{if .Error}}<p class="err" role="alert">{{.Error}}</p>{{end}}
+
+{{if eq .Tab "queue"}}
+<form method="post" action="/accounts/{{$a.ID}}/generate" style="margin:1rem 0"><button>Generate a clip now</button>
+<span class="muted">Counts against today's budget.</span></form>
+<div class="grid">
+{{range .Clips}}<div class="card">
+{{if eq .Status "generating"}}<p class="muted">Generating…</p>{{else}}<video src="/clips/{{.ID}}/video" controls preload="metadata" playsinline></video>{{end}}
+<p><strong>{{.Hook}}</strong></p>
+<details><summary class="muted">Prompt</summary><p class="muted">{{.VideoPrompt}}</p></details>
+{{if eq .Status "pending"}}
+<form method="post" action="/clips/{{.ID}}/review">
+<label>Caption <textarea name="caption">{{.Caption}}</textarea></label>
+<label>Hashtags <input name="hashtags" value="{{.Hashtags}}"></label>
+<button name="action" value="approve">Approve</button>
+<fieldset><legend>Or reject</legend>
+{{range (list "weak hook" "off-topic" "bad visuals" "wrong tone")}}<label><input type="checkbox" name="tags" value="{{.}}"> {{.}}</label>{{end}}
+<label>Why? <input name="reason" placeholder="Helps the agent learn"></label>
+<button name="action" value="reject">Reject</button>
+</fieldset>
+</form>{{end}}
+</div>{{else}}<p class="muted">Nothing to review. New clips appear here as they finish.</p>{{end}}
+</div>
+{{end}}
+
+{{if eq .Tab "drive"}}
+<p class="muted">Approved clips. Each connected platform posts the oldest one it hasn't had yet, {{$a.PostsPerDay}}× a day between {{$a.WindowStart}}:00 and {{$a.WindowEnd}}:00 ({{$a.TZ}}).</p>
+<div class="grid">
+{{range .Clips}}<div class="card">
+<video src="/clips/{{.ID}}/video" controls preload="metadata" playsinline></video>
+<p>{{.Caption}}<br><span class="muted">{{.Hashtags}}</span></p>
+{{range index $.Posts .ID}}<p>{{.Platform}}{{if .Handle}} @{{.Handle}}{{end}}:
+{{if eq .Status "published"}}<span class="ok">posted {{date .PublishedAt}}</span>{{if .URL}} <a href="{{.URL}}" target="_blank" rel="noopener">view</a>{{end}}
+{{else}}<span class="bad">failed</span> <span class="muted">{{.Error}}</span>
+<form method="post" action="/posts/{{.ID}}/retry" style="display:inline"><button>Retry</button></form>{{end}}</p>
+{{else}}<p class="muted">Not posted yet.</p>{{end}}
+<form method="post" action="/clips/{{.ID}}/review"><input type="hidden" name="caption" value="{{.Caption}}"><input type="hidden" name="hashtags" value="{{.Hashtags}}">
+<input type="hidden" name="reason" value="removed from drive"><button name="action" value="reject">Remove from drive</button></form>
+</div>{{else}}<p class="muted">No approved clips, so nothing will be posted.</p>{{end}}
+</div>
+{{end}}
+
+{{if eq .Tab "inbox"}}
+{{range .Comments}}<div class="card" style="margin:.5rem 0">
+<p><strong>{{.Author}}</strong> on {{.Platform}}{{if .PostURL}} (<a href="{{.PostURL}}" target="_blank" rel="noopener">post</a>){{end}}: {{.Text}}</p>
+{{if .Error}}<p class="bad">{{.Error}}</p>{{end}}
+<form method="post" action="/comments/{{.ID}}">
+<label>Reply <textarea name="draft">{{.Draft}}</textarea></label>
+{{if and (eq .Status "drafted") (not .Draft)}}<p class="muted">The agent suggests not replying.</p>{{end}}
+<button name="action" value="send">Send reply</button> <button name="action" value="ignore">Ignore</button>
+</form></div>{{else}}<p class="muted">No comments waiting. YouTube, Instagram, Facebook and X are checked every 15 minutes.</p>{{end}}
+{{end}}
+
+{{if eq .Tab "history"}}
+<div class="grid">
+{{range .Clips}}<div class="card">
+<p><strong>{{.Status}}</strong> <span class="muted">{{date .CreatedAt}}</span></p>
+<p>{{.Hook}}</p><p class="muted">{{.VideoPrompt}}</p>
+{{if .Reason}}<p>Reason: {{.Reason}}</p>{{end}}{{if .Tags}}<p class="muted">{{.Tags}}</p>{{end}}{{if .Error}}<p class="bad">{{.Error}}</p>{{end}}
+{{if eq .Status "rejected"}}<form method="post" action="/clips/{{.ID}}/review"><input type="hidden" name="caption" value="{{.Caption}}"><input type="hidden" name="hashtags" value="{{.Hashtags}}"><button name="action" value="approve">Approve after all</button></form>{{end}}
+</div>{{else}}<p class="muted">No rejected or failed clips.</p>{{end}}
+</div>
+{{end}}
+
+{{if eq .Tab "settings"}}
+<h2>Connected platforms</h2>
+{{range .Conns}}<p>{{.Platform}}: {{.Handle}} <span class="muted">({{.ExternalID}})</span>
+<form method="post" action="/connections/{{.ID}}/delete" style="display:inline"><button>Disconnect</button></form></p>
+{{else}}<p class="muted">None yet.</p>{{end}}
+<p class="row" style="max-width:700px">{{range .Platforms}}<a href="/connect/{{.}}?account={{$a.ID}}">Connect {{.}}</a>{{else}}<span class="muted">No platform API keys are configured on the server.</span>{{end}}</p>
+
+<h2>Profile and schedule</h2>
+<form method="post" action="/accounts/{{$a.ID}}" style="max-width:700px">
+<label>Name <input name="name" value="{{$a.Name}}" required></label>
+<label>Niche <input name="niche" value="{{$a.Niche}}" placeholder="e.g. home espresso for beginners"></label>
+<label>Voice <textarea name="voice" placeholder="How captions and replies should sound">{{$a.Voice}}</textarea></label>
+<label>Audience <textarea name="audience">{{$a.Audience}}</textarea></label>
+<label>Avoid <textarea name="avoid" placeholder="Topics, styles or claims to stay away from">{{$a.Avoid}}</textarea></label>
+<label>Style notes <span class="muted">(rewritten by the agent every 10 reviews; edit to correct it)</span> <textarea name="style_notes" rows="8">{{$a.StyleNotes}}</textarea></label>
+<div class="row">
+<label>LLM model (OpenRouter) <input name="llm_model" value="{{$a.LLMModel}}" required></label>
+<label>Video model (Higgsfield) <input name="video_model" value="{{$a.VideoModel}}" required></label>
+<label>Clip seconds <input name="clip_seconds" type="number" min="3" max="15" value="{{$a.ClipSeconds}}"></label>
+</div>
+<div class="row">
+<label>Review queue size <input name="queue_target" type="number" min="0" max="50" value="{{$a.QueueTarget}}"></label>
+<label>Clips per day <input name="gen_per_day" type="number" min="0" max="50" value="{{$a.GenPerDay}}"></label>
+<label>Daily budget (USD) <input name="daily_budget_usd" type="number" min="0" max="1000" step="0.01" value="{{$a.DailyBudgetUSD}}"></label>
+</div>
+<div class="row">
+<label>Posts per day, per platform <input name="posts_per_day" type="number" min="0" max="3" value="{{$a.PostsPerDay}}"></label>
+<label>Window start (hour) <input name="window_start" type="number" min="0" max="23" value="{{$a.WindowStart}}"></label>
+<label>Window end (hour) <input name="window_end" type="number" min="1" max="24" value="{{$a.WindowEnd}}"></label>
+<label>Time zone <input name="tz" value="{{$a.TZ}}" placeholder="Europe/Madrid"></label>
+</div>
+<label><input type="checkbox" name="active"{{if $a.Active}} checked{{end}}> Active (generate and post on schedule)</label>
+<button>Save</button>
+</form>
+<form method="post" action="/accounts/{{$a.ID}}/delete" style="margin-top:2rem"><button>Delete account and all its clips</button></form>
+{{end}}
+{{template "foot"}}{{end}}
