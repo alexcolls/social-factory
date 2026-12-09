@@ -6,12 +6,14 @@ import (
 	"encoding/base64"
 	"errors"
 	"os"
+	"strconv"
 	"strings"
 )
 
 type Config struct {
 	Addr, DataDir, BaseURL   string
-	SignupCode               string // empty: signup is off, owners only come from `adduser`
+	SignupCode               string  // empty: signup is off, owners only come from `adduser`
+	OwnerCapUSD              float64 // most one owner can spend in any 24 hours, across all their accounts
 	DefaultLLM, DefaultVideo string
 
 	// Key is APP_KEY, decoded. It encrypts OAuth tokens and signs media links; only serve needs it.
@@ -26,11 +28,16 @@ func Load() (Config, error) {
 	if err != nil {
 		key = nil
 	}
+	capUSD, err := strconv.ParseFloat(env("OWNER_DAILY_CAP_USD", "20"), 64)
+	if err != nil || capUSD < 0 {
+		return Config{}, errors.New("OWNER_DAILY_CAP_USD must be a number of dollars, 0 or more")
+	}
 	return Config{
 		Addr:             env("ADDR", ":8080"),
 		DataDir:          env("DATA_DIR", "data"),
 		BaseURL:          strings.TrimRight(env("BASE_URL", "http://localhost:8080"), "/"),
 		SignupCode:       os.Getenv("SIGNUP_CODE"),
+		OwnerCapUSD:      capUSD,
 		DefaultLLM:       env("DEFAULT_LLM_MODEL", "anthropic/claude-sonnet-5.5"),
 		DefaultVideo:     env("DEFAULT_VIDEO_MODEL", "kling-video/v3.0/pro/text-to-video"),
 		Key:              key,

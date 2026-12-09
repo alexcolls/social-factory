@@ -18,10 +18,11 @@ import (
 )
 
 type Studio struct {
-	DB      *store.DB
-	LLM     *openrouter.Client
-	HF      *higgsfield.Client
-	DataDir string // finished clips are saved in DataDir/clips
+	DB          *store.DB
+	LLM         *openrouter.Client
+	HF          *higgsfield.Client
+	DataDir     string  // finished clips are saved in DataDir/clips
+	OwnerCapUSD float64 // most one owner can spend in any 24 hours, across all their accounts
 }
 
 // notesEvery is how many new reviews it takes to rewrite an account's style notes.
@@ -30,10 +31,11 @@ const notesEvery = 10
 // fallbackClipUSD is what a clip is assumed to cost when Higgsfield can't estimate it.
 const fallbackClipUSD = 1.0
 
-// Usage is what an account has queued and spent.
+// Usage is what an account has queued and spent, and what its owner has spent overall.
 type Usage struct {
 	Pending, GeneratedToday int
 	SpentToday              float64 // this account, since midnight in its time zone
+	OwnerSpent, OwnerCap    float64 // all the owner's accounts, last 24 hours
 }
 
 func (s *Studio) Usage(acc store.Account, now time.Time) (u Usage, err error) {
@@ -43,13 +45,19 @@ func (s *Studio) Usage(acc store.Account, now time.Time) (u Usage, err error) {
 		COALESCE(SUM(cost_usd) FILTER (WHERE created_at>=?), 0)
 		FROM clips WHERE account_id=?`, acc.DayStart(now).Unix(), acc.DayStart(now).Unix(), acc.ID).
 		Scan(&u.Pending, &u.GeneratedToday, &u.SpentToday)
+	if err != nil {
+		return
+	}
+	u.OwnerCap = s.OwnerCapUSD
+	err = s.DB.QueryRow(`SELECT COALESCE(SUM(c.cost_usd), 0) FROM clips c JOIN accounts a ON a.id=c.account_id
+		WHERE a.owner_id=? AND c.created_at>=?`, acc.OwnerID, now.Add(-24*time.Hour).Unix()).Scan(&u.OwnerSpent)
 	return
 }
 
-// affordable reports whether one more clip at cost fits the account's daily budget.
+// affordable reports whether one more clip at cost fits both the account's budget and the owner's cap.
 // ponytail: checked, not locked; two generations racing can overshoot by one clip.
 func (u Usage) affordable(acc store.Account, cost float64) bool {
-	return u.SpentToday+cost <= acc.DailyBudgetUSD
+	return u.SpentToday+cost <= acc.DailyBudgetUSD && u.OwnerSpent+cost <= u.OwnerCap
 }
 
 // Generate plans and submits up to n clips. force (the "Generate now" button) skips the queue
@@ -96,6 +104,7 @@ func (s *Studio) Generate(ctx context.Context, acc store.Account, n int, force b
 		}
 		s.DB.Exec(`UPDATE clips SET hf_request_id=? WHERE id=?`, reqID, id)
 		u.SpentToday += cost
+		u.OwnerSpent += cost
 		started++
 	}
 	return started, nil

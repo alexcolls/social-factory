@@ -37,7 +37,7 @@ func New(db *store.DB, cfg config.Config, llm *openrouter.Client, hf *higgsfield
 		db:        db,
 		cfg:       cfg,
 		auth:      auth.New(db, strings.HasPrefix(cfg.BaseURL, "https://")),
-		studio:    &studio.Studio{DB: db, LLM: llm, HF: hf, DataDir: cfg.DataDir},
+		studio:    &studio.Studio{DB: db, LLM: llm, HF: hf, DataDir: cfg.DataDir, OwnerCapUSD: cfg.OwnerCapUSD},
 		platforms: platforms,
 	}
 }

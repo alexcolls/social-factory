@@ -1,7 +1,8 @@
 {{define "account"}}{{template "head"}}
 {{$a := .Account}}
 <h1>{{$a.Name}}{{if not $a.Active}} <span class="muted">(paused)</span>{{end}}</h1>
-<p class="muted">Today: {{.Usage.GeneratedToday}}/{{$a.GenPerDay}} clips generated · ${{printf "%.2f" .Usage.SpentToday}} of ${{printf "%.2f" $a.DailyBudgetUSD}} spent · {{.Usage.Pending}} waiting for review</p>
+<p class="muted">Today: {{.Usage.GeneratedToday}}/{{$a.GenPerDay}} clips generated · ${{printf "%.2f" .Usage.SpentToday}} of ${{printf "%.2f" $a.DailyBudgetUSD}} spent · {{.Usage.Pending}} waiting for review
+· all your accounts: ${{printf "%.2f" .Usage.OwnerSpent}} of ${{printf "%.2f" .Usage.OwnerCap}} in the last 24h</p>
 <nav>
 {{range $t := (list "queue" "drive" "inbox" "history" "settings")}}<a href="/accounts/{{$a.ID}}?tab={{$t}}"{{if eq $t $.Tab}} aria-current="page"{{end}}>{{$t}}</a>{{end}}
 </nav>

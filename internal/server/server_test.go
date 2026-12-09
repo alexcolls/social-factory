@@ -57,7 +57,7 @@ func newTestApp(t *testing.T) (*App, *fakePlatform) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { db.Close() })
-	cfg := config.Config{DataDir: dir, BaseURL: "https://factory.test",
+	cfg := config.Config{DataDir: dir, BaseURL: "https://factory.test", OwnerCapUSD: 20,
 		Key: []byte("0123456789abcdef0123456789abcdef")}
 	fp := &fakePlatform{}
 	return New(db, cfg, nil, nil, map[string]platform.Platform{"fake": fp}), fp

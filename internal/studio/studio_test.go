@@ -64,10 +64,11 @@ func newTestStudio(t *testing.T, f *fakeAPIs) *Studio {
 	}
 	t.Cleanup(func() { db.Close() })
 	return &Studio{
-		DB:      db,
-		LLM:     &openrouter.Client{URL: f.srv.URL + "/llm", Key: "or"},
-		HF:      &higgsfield.Client{URL: f.srv.URL + "/hf", Key: "k", Secret: "s"},
-		DataDir: dir,
+		DB:          db,
+		LLM:         &openrouter.Client{URL: f.srv.URL + "/llm", Key: "or"},
+		HF:          &higgsfield.Client{URL: f.srv.URL + "/hf", Key: "k", Secret: "s"},
+		DataDir:     dir,
+		OwnerCapUSD: 20,
 	}
 }
 
@@ -144,5 +145,32 @@ func TestGenerateToQueueAndGuards(t *testing.T) {
 	acc, _ = s.DB.Account(owner, acc.ID)
 	if n, _ := s.Generate(ctx, acc, 1, true, now); n != 0 || f.submits.Load() != 2 {
 		t.Fatalf("over budget still submitted: n=%d submits=%d", n, f.submits.Load())
+	}
+}
+
+// The owner's cap spans accounts: a fresh account's own budget doesn't let the owner spend past it.
+func TestOwnerCapSpansAccounts(t *testing.T) {
+	f := newFakeAPIs(t)
+	s := newTestStudio(t, f)
+	owner := mustExec(t, s.DB, `INSERT INTO owners(email, pw_hash) VALUES('a@x', 'h')`)
+	now := time.Now()
+	ctx := context.Background()
+	if n, err := s.Generate(ctx, newAccount(t, s.DB, owner), 2, false, now); n != 2 || err != nil {
+		t.Fatalf("first account: n=%d err=%v", n, err) // $1.00 spent
+	}
+	second := newAccount(t, s.DB, owner) // its own $5 budget is untouched
+
+	s.OwnerCapUSD = 1
+	llmBefore := f.llmCalls.Load()
+	if n, _ := s.Generate(ctx, second, 2, true, now); n != 0 || f.llmCalls.Load() != llmBefore {
+		t.Fatalf("owner at cap: n=%d, llm called %d times", n, f.llmCalls.Load()-llmBefore)
+	}
+
+	s.OwnerCapUSD = 1.5
+	if n, _ := s.Generate(ctx, second, 2, true, now); n != 1 || f.submits.Load() != 3 {
+		t.Fatalf("room for one $0.50 clip under the cap: n=%d submits=%d", n, f.submits.Load())
+	}
+	if u, _ := s.Usage(second, now); u.OwnerSpent != 1.5 || u.OwnerCap != 1.5 || u.SpentToday != 0.5 {
+		t.Fatalf("usage = %+v", u)
 	}
 }
