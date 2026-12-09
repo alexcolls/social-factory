@@ -3,6 +3,7 @@
 //
 //	the-social-factory serve            run the dashboard and the scheduler
 //	the-social-factory adduser <email>  create an owner, or reset their password
+//	the-social-factory backup <dir>     snapshot the database and copy new clips into dir (safe while serving)
 package main
 
 import (
@@ -17,6 +18,7 @@ import (
 	"slices"
 	"strings"
 	"syscall"
+	"time"
 
 	"github.com/alexcolls/the-social-factory/internal/auth"
 	"github.com/alexcolls/the-social-factory/internal/config"
@@ -29,7 +31,7 @@ import (
 
 func main() {
 	if len(os.Args) < 2 {
-		fmt.Fprintln(os.Stderr, "usage: the-social-factory serve | adduser <email>")
+		fmt.Fprintln(os.Stderr, "usage: the-social-factory serve | adduser <email> | backup <dir>")
 		os.Exit(2)
 	}
 	if err := run(os.Args[1], os.Args[2:]); err != nil {
@@ -67,6 +69,16 @@ func run(cmd string, args []string) error {
 			return err
 		}
 		fmt.Fprintln(os.Stderr, "owner saved:", args[0])
+		return nil
+	case "backup":
+		if len(args) != 1 {
+			return errors.New("usage: backup <dir>")
+		}
+		snap, copied, err := db.Backup(filepath.Join(cfg.DataDir, "clips"), args[0], time.Now(), 14)
+		if err != nil {
+			return err
+		}
+		fmt.Fprintf(os.Stderr, "database snapshot: %s\nnew clips copied: %d\nAPP_KEY is not in the backup; keep it somewhere safe.\n", snap, copied)
 		return nil
 	case "serve":
 		return serve(db, cfg)
