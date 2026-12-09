@@ -13,6 +13,7 @@ import (
 
 	"golang.org/x/oauth2"
 
+	"github.com/alexcolls/the-social-factory/internal/httpx"
 	"github.com/alexcolls/the-social-factory/internal/store"
 )
 
@@ -68,9 +69,10 @@ func (a *App) oauthCallback(w http.ResponseWriter, r *http.Request, owner int64)
 	}
 	for _, l := range linked {
 		tok, _ := json.Marshal(l.Token)
-		if _, err := a.db.Exec(`INSERT INTO connections(account_id, platform, external_id, handle, token_enc) VALUES(?,?,?,?,?)
-			ON CONFLICT(account_id, platform, external_id) DO UPDATE SET handle=excluded.handle, token_enc=excluded.token_enc`,
-			accID, p.Name(), l.ExternalID, l.Handle, a.seal(tok)); err != nil {
+		if _, err := a.db.Exec(`INSERT INTO connections(account_id, platform, external_id, handle, token_enc, expires_at) VALUES(?,?,?,?,?,?)
+			ON CONFLICT(account_id, platform, external_id) DO UPDATE
+			SET handle=excluded.handle, token_enc=excluded.token_enc, expires_at=excluded.expires_at, error=''`,
+			accID, p.Name(), l.ExternalID, l.Handle, a.seal(tok), expiresAt(l.Token)); err != nil {
 			httpErr(w, err)
 			return
 		}
@@ -94,14 +96,28 @@ func (a *App) token(ctx context.Context, c store.Connection) (string, error) {
 	}
 	nt, err := p.Refresh(ctx, &t)
 	if err != nil {
-		return "", errors.New("token refresh failed, reconnect " + c.Platform + ": " + err.Error())
+		err = errors.New("login expired or was revoked, reconnect " + c.Platform + ": " + err.Error())
+		a.markConnection(c.ID, err.Error())
+		return "", err
 	}
 	if nt.AccessToken != t.AccessToken {
 		if b, err := json.Marshal(nt); err == nil {
-			a.db.Exec(`UPDATE connections SET token_enc=? WHERE id=?`, a.seal(b), c.ID)
+			a.db.Exec(`UPDATE connections SET token_enc=?, expires_at=? WHERE id=?`, a.seal(b), expiresAt(nt), c.ID)
 		}
 	}
 	return nt.AccessToken, nil
+}
+
+// markConnection flags a connection whose login stopped working; the account page asks the owner to reconnect.
+func (a *App) markConnection(id int64, msg string) {
+	a.db.Exec(`UPDATE connections SET error=? WHERE id=?`, httpx.Trunc(msg, 300), id)
+}
+
+func expiresAt(t *oauth2.Token) int64 {
+	if t.Expiry.IsZero() {
+		return 0
+	}
+	return t.Expiry.Unix()
 }
 
 // seal/open encrypt OAuth tokens at rest with AES-256-GCM (APP_KEY).

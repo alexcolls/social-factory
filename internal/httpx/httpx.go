@@ -53,7 +53,7 @@ func Call(ctx context.Context, method, u string, hdr map[string]string, body, ou
 	defer resp.Body.Close()
 	data, _ := io.ReadAll(io.LimitReader(resp.Body, 10<<20))
 	if resp.StatusCode >= 300 {
-		return resp.Header, fmt.Errorf("%s %s: %s: %s", method, safeURL(u), resp.Status, Trunc(string(data), 500))
+		return resp.Header, &Error{resp.StatusCode, fmt.Sprintf("%s %s: %s: %s", method, safeURL(u), resp.Status, Trunc(string(data), 500))}
 	}
 	if out != nil && len(bytes.TrimSpace(data)) > 0 {
 		if err := json.Unmarshal(data, out); err != nil {
@@ -62,6 +62,14 @@ func Call(ctx context.Context, method, u string, hdr map[string]string, body, ou
 	}
 	return resp.Header, nil
 }
+
+// Error is an API's non-2xx answer; Status lets callers tell a rejected login (401) from other failures.
+type Error struct {
+	Status int
+	msg    string
+}
+
+func (e *Error) Error() string { return e.msg }
 
 // Download saves url to path via a temp file, so a half-written file never shows up at path.
 func Download(ctx context.Context, url, path string) error {

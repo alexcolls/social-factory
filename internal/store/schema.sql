@@ -40,6 +40,8 @@ CREATE TABLE IF NOT EXISTS connections (
   external_id TEXT NOT NULL,
   handle      TEXT NOT NULL DEFAULT '',
   token_enc   BLOB NOT NULL,
+  expires_at  INTEGER NOT NULL DEFAULT 0, -- 0: doesn't expire or unknown
+  error       TEXT NOT NULL DEFAULT '',   -- set when the login stops working; cleared by a reconnect
   UNIQUE (account_id, platform, external_id)
 );
 

@@ -5,9 +5,11 @@ import (
 	"database/sql"
 	"errors"
 	"log/slog"
+	"net/http"
 	"os"
 	"time"
 
+	"github.com/alexcolls/the-social-factory/internal/httpx"
 	"github.com/alexcolls/the-social-factory/internal/platform"
 	"github.com/alexcolls/the-social-factory/internal/store"
 )
@@ -114,6 +116,9 @@ func (a *App) publish(ctx context.Context, conn store.Connection, clip store.Cli
 		}
 	}
 	status, msg := "published", ""
+	if he := (*httpx.Error)(nil); errors.As(err, &he) && he.Status == http.StatusUnauthorized {
+		a.markConnection(conn.ID, "the platform rejected the login (401), reconnect "+conn.Platform)
+	}
 	if err != nil {
 		status, msg = "failed", err.Error()
 		slog.Warn("publish failed", "clip", clip.ID, "platform", conn.Platform, "err", err)
@@ -146,10 +151,10 @@ func (a *App) recentPosts(now time.Time) []postRow {
 	for rows.Next() {
 		var r postRow
 		c := &r.clip
-		if err := rows.Scan(&r.post.ID, &r.post.ExternalID, &r.post.StatsAt,
-			&r.conn.ID, &r.conn.AccountID, &r.conn.Platform, &r.conn.ExternalID, &r.conn.Handle, &r.conn.TokenEnc,
-			&c.ID, &c.AccountID, &c.Status, &c.Hook, &c.VideoPrompt, &c.Caption, &c.Hashtags, &c.HFRequestID,
-			&c.VideoPath, &c.CostUSD, &c.Error, &c.Reason, &c.Tags, &c.CreatedAt, &c.ReviewedAt); err != nil {
+		dest := append([]any{&r.post.ID, &r.post.ExternalID, &r.post.StatsAt}, r.conn.Fields()...)
+		dest = append(dest, &c.ID, &c.AccountID, &c.Status, &c.Hook, &c.VideoPrompt, &c.Caption, &c.Hashtags, &c.HFRequestID,
+			&c.VideoPath, &c.CostUSD, &c.Error, &c.Reason, &c.Tags, &c.CreatedAt, &c.ReviewedAt)
+		if err := rows.Scan(dest...); err != nil {
 			slog.Error("scan post", "err", err)
 			continue
 		}

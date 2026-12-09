@@ -7,6 +7,7 @@
 {{range $t := (list "queue" "drive" "inbox" "history" "settings")}}<a href="/accounts/{{$a.ID}}?tab={{$t}}"{{if eq $t $.Tab}} aria-current="page"{{end}}>{{$t}}</a>{{end}}
 </nav>
 {{if .Error}}<p class="err" role="alert">{{.Error}}</p>{{end}}
+{{if and .Warnings (ne .Tab "settings")}}<p class="err" role="alert">{{.Warnings}} connected platform{{if gt .Warnings 1}}s need{{else}} needs{{end}} reconnecting. <a href="/accounts/{{$a.ID}}?tab=settings">Open settings</a></p>{{end}}
 
 {{if eq .Tab "queue"}}
 <form method="post" action="/accounts/{{$a.ID}}/generate" style="margin:1rem 0"><button>Generate a clip now</button>
@@ -74,7 +75,8 @@
 {{if eq .Tab "settings"}}
 <h2>Connected platforms</h2>
 {{range .Conns}}<p>{{.Platform}}: {{.Handle}} <span class="muted">({{.ExternalID}})</span>
-<form method="post" action="/connections/{{.ID}}/delete" style="display:inline"><button>Disconnect</button></form></p>
+<form method="post" action="/connections/{{.ID}}/delete" style="display:inline"><button>Disconnect</button></form>
+{{if .Warn}}<br><span class="bad">{{.Warn}}</span> <a href="/connect/{{.Platform}}?account={{$a.ID}}">Reconnect {{.Platform}}</a>{{end}}</p>
 {{else}}<p class="muted">None yet.</p>{{end}}
 <p class="row" style="max-width:700px">{{range .Platforms}}<a href="/connect/{{.}}?account={{$a.ID}}">Connect {{.}}</a>{{else}}<span class="muted">No platform API keys are configured on the server.</span>{{end}}</p>
 

@@ -43,12 +43,34 @@ func (a *App) createAccount(w http.ResponseWriter, r *http.Request, owner int64)
 	http.Redirect(w, r, fmt.Sprintf("/accounts/%d?tab=settings", id), http.StatusSeeOther)
 }
 
+type connView struct {
+	store.Connection
+	Warn string
+}
+
+// connViews says which connections need the owner: broken logins, and LinkedIn logins ending within a week
+// (the other platforms refresh themselves; LinkedIn's just end after 60 days).
+func connViews(conns []store.Connection, now time.Time) (out []connView, warnings int) {
+	for _, c := range conns {
+		v := connView{Connection: c, Warn: c.Error}
+		if v.Warn == "" && c.Platform == "linkedin" && c.ExpiresAt > 0 && time.Unix(c.ExpiresAt, 0).Before(now.Add(7*24*time.Hour)) {
+			v.Warn = "Login expires " + time.Unix(c.ExpiresAt, 0).Format("Jan 2") + ". Reconnect before then to keep posting."
+		}
+		if v.Warn != "" {
+			warnings++
+		}
+		out = append(out, v)
+	}
+	return out, warnings
+}
+
 type accountView struct {
 	Account   store.Account
 	Tab       string
 	Usage     studio.Usage
 	Clips     []store.Clip
-	Conns     []store.Connection
+	Conns     []connView
+	Warnings  int                  // connections that need reconnecting
 	Posts     map[int64][]postView // by clip id
 	Comments  []commentView
 	Platforms []string // configured, connectable
@@ -80,12 +102,14 @@ func (a *App) renderAccount(w http.ResponseWriter, r *http.Request, owner int64,
 		httpErr(w, err)
 		return
 	}
+	conns, err := a.db.Connections(acc.ID)
+	if err != nil {
+		httpErr(w, err)
+		return
+	}
+	v.Conns, v.Warnings = connViews(conns, time.Now())
 	switch v.Tab {
 	case "settings":
-		if v.Conns, err = a.db.Connections(acc.ID); err != nil {
-			httpErr(w, err)
-			return
-		}
 		for name := range a.platforms {
 			v.Platforms = append(v.Platforms, name)
 		}
@@ -289,7 +313,7 @@ func (a *App) answerComment(w http.ResponseWriter, r *http.Request, owner int64)
 	err := a.db.QueryRow(`SELECT m.id, m.external_id, m.status, `+store.ConnCols+`
 		FROM comments m JOIN posts p ON p.id=m.post_id JOIN connections n ON n.id=p.connection_id
 		JOIN accounts a ON a.id=n.account_id WHERE m.id=? AND a.owner_id=?`, pathID(r), owner).
-		Scan(&cm.ID, &cm.ExternalID, &cm.Status, &conn.ID, &conn.AccountID, &conn.Platform, &conn.ExternalID, &conn.Handle, &conn.TokenEnc)
+		Scan(append([]any{&cm.ID, &cm.ExternalID, &cm.Status}, conn.Fields()...)...)
 	if err != nil {
 		httpErr(w, err)
 		return

@@ -27,7 +27,33 @@ func Open(path string) (*DB, error) {
 	if _, err := db.Exec(schema); err != nil {
 		return nil, err
 	}
+	if err := addColumns(db); err != nil {
+		return nil, err
+	}
 	return &DB{db}, nil
+}
+
+// addedColumns are columns added to a table after it first shipped. CREATE TABLE IF NOT EXISTS
+// leaves existing tables alone, so databases created before then get them here; new ones already
+// have them from schema.sql. Append only, and give each a default.
+var addedColumns = []struct{ table, column, def string }{
+	{"connections", "expires_at", "INTEGER NOT NULL DEFAULT 0"},
+	{"connections", "error", "TEXT NOT NULL DEFAULT ''"},
+}
+
+func addColumns(db *sql.DB) error {
+	for _, c := range addedColumns {
+		var n int
+		if err := db.QueryRow(`SELECT COUNT(*) FROM pragma_table_info(?) WHERE name=?`, c.table, c.column).Scan(&n); err != nil {
+			return err
+		}
+		if n == 0 {
+			if _, err := db.Exec(`ALTER TABLE ` + c.table + ` ADD COLUMN ` + c.column + ` ` + c.def); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 // NotFound reports whether err means there was no such row, or it belongs to another owner.

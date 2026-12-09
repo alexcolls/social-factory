@@ -78,14 +78,21 @@ type Connection struct {
 	ID, AccountID                int64
 	Platform, ExternalID, Handle string
 	TokenEnc                     []byte
+	ExpiresAt                    int64  // when the login ends, if the platform says; 0 otherwise
+	Error                        string // why the login stopped working; empty while it works
 }
 
-// ConnCols are the connection columns, from a table aliased "n".
-const ConnCols = `n.id, n.account_id, n.platform, n.external_id, n.handle, n.token_enc`
+// ConnCols are the connection columns, from a table aliased "n", in Fields order.
+const ConnCols = `n.id, n.account_id, n.platform, n.external_id, n.handle, n.token_enc, n.expires_at, n.error`
+
+// Fields are scan targets for ConnCols, for queries that select a connection alongside other columns.
+func (c *Connection) Fields() []any {
+	return []any{&c.ID, &c.AccountID, &c.Platform, &c.ExternalID, &c.Handle, &c.TokenEnc, &c.ExpiresAt, &c.Error}
+}
 
 func ScanConn(s Scanner) (Connection, error) {
 	var c Connection
-	err := s.Scan(&c.ID, &c.AccountID, &c.Platform, &c.ExternalID, &c.Handle, &c.TokenEnc)
+	err := s.Scan(c.Fields()...)
 	return c, err
 }
 

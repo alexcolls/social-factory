@@ -3,6 +3,8 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -17,21 +19,29 @@ import (
 	"golang.org/x/oauth2"
 
 	"github.com/alexcolls/the-social-factory/internal/config"
+	"github.com/alexcolls/the-social-factory/internal/httpx"
 	"github.com/alexcolls/the-social-factory/internal/platform"
 	"github.com/alexcolls/the-social-factory/internal/store"
 )
 
-type fakePlatform struct{ publishes atomic.Int32 }
+type fakePlatform struct {
+	publishes              atomic.Int32
+	refreshErr, publishErr error
+	linked                 []platform.Linked // what the next OAuth callback links
+}
 
 func (p *fakePlatform) Name() string                  { return "fake" }
 func (p *fakePlatform) AuthURL(_, _, _ string) string { return "" }
 func (p *fakePlatform) Exchange(context.Context, string, string, string) ([]platform.Linked, error) {
-	return nil, nil
+	return p.linked, nil
 }
 func (p *fakePlatform) Refresh(_ context.Context, t *oauth2.Token) (*oauth2.Token, error) {
-	return t, nil
+	return t, p.refreshErr
 }
 func (p *fakePlatform) Publish(_ context.Context, tok string, _ store.Connection, _ store.Clip, v platform.Video) (string, string, error) {
+	if p.publishErr != nil {
+		return "", "", p.publishErr
+	}
 	if tok != "tok" || string(v.Data) != "fake-mp4" {
 		return "", "", os.ErrInvalid
 	}
@@ -265,5 +275,92 @@ func TestStatsFeedPerformanceRanking(t *testing.T) {
 	var page strings.Builder
 	if err := tmpl.ExecuteTemplate(&page, "account", v); err != nil || !strings.Contains(page.String(), "100 views · 7 likes · 2 replies") {
 		t.Fatalf("drive page missing stats (err=%v)", err)
+	}
+}
+
+func TestBrokenLoginsAskForReconnect(t *testing.T) {
+	a, fp := newTestApp(t)
+	if err := a.auth.AddOwner("a@x.io", "password-a-123", false); err != nil {
+		t.Fatal(err)
+	}
+	var owner int64
+	a.db.QueryRow(`SELECT id FROM owners WHERE email='a@x.io'`).Scan(&owner)
+	acc := newAccount(t, a, owner)
+	a.db.Exec(`UPDATE accounts SET window_start=0, window_end=24 WHERE id=?`, acc.ID)
+	acc.WindowStart, acc.WindowEnd, acc.PostsPerDay = 0, 24, 1
+	tok, _ := json.Marshal(oauth2.Token{AccessToken: "tok"})
+	connID := mustExec(t, a, `INSERT INTO connections(account_id, platform, external_id, token_enc) VALUES(?, 'fake', 'me', ?)`, acc.ID, a.seal(tok))
+	connErr := func() (msg string, exp int64) {
+		a.db.QueryRow(`SELECT error, expires_at FROM connections WHERE id=?`, connID).Scan(&msg, &exp)
+		return
+	}
+	conns, _ := a.db.Connections(acc.ID)
+	ctx := context.Background()
+
+	// A refresh that fails flags the connection, and every tab says so.
+	fp.refreshErr = errors.New("invalid_grant")
+	if _, err := a.token(ctx, conns[0]); err == nil {
+		t.Fatal("token() succeeded with a failing refresh")
+	}
+	if msg, _ := connErr(); !strings.Contains(msg, "invalid_grant") {
+		t.Fatalf("connection error = %q", msg)
+	}
+	srv := httptest.NewServer(a.routes())
+	defer srv.Close()
+	rec := httptest.NewRecorder()
+	a.auth.Login(rec, "a@x.io", "password-a-123")
+	cookie := rec.Result().Cookies()[0]
+	noFollow := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	page := func(path string) (int, string) {
+		req, _ := http.NewRequest("GET", srv.URL+path, nil)
+		req.AddCookie(cookie)
+		resp, err := noFollow.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		b, _ := io.ReadAll(resp.Body)
+		return resp.StatusCode, string(b)
+	}
+	if _, body := page("/accounts/" + itoa(acc.ID)); !strings.Contains(body, "1 connected platform needs reconnecting") {
+		t.Error("queue tab has no reconnect banner")
+	}
+	if _, body := page("/accounts/" + itoa(acc.ID) + "?tab=settings"); !strings.Contains(body, "Reconnect fake") {
+		t.Error("settings tab has no reconnect link")
+	}
+
+	// Reconnecting the same profile clears the error and records the new expiry.
+	fp.refreshErr = nil
+	exp := time.Now().Add(time.Hour).Truncate(time.Second)
+	fp.linked = []platform.Linked{{ExternalID: "me", Handle: "me", Token: &oauth2.Token{AccessToken: "tok", Expiry: exp}}}
+	mustExec(t, a, `INSERT INTO oauth_states(state, owner_id, account_id, platform, verifier, expires_at) VALUES('s1', ?, ?, 'fake', 'v', ?)`,
+		owner, acc.ID, time.Now().Add(time.Minute).Unix())
+	if s, _ := page("/oauth/fake/callback?state=s1&code=c"); s != http.StatusSeeOther {
+		t.Fatalf("callback: %d", s)
+	}
+	if msg, e := connErr(); msg != "" || e != exp.Unix() {
+		t.Fatalf("after reconnect: error=%q expires_at=%d, want empty and %d", msg, e, exp.Unix())
+	}
+
+	// A 401 while publishing means the platform no longer accepts the login.
+	path := filepath.Join(a.cfg.DataDir, "clips", "1.mp4")
+	os.WriteFile(path, []byte("fake-mp4"), 0o600)
+	mustExec(t, a, `INSERT INTO clips(account_id, status, video_prompt, video_path, created_at, reviewed_at) VALUES(?, 'approved', 'p', ?, 0, 1)`, acc.ID, path)
+	fp.publishErr = &httpx.Error{Status: http.StatusUnauthorized}
+	a.publishDue(ctx, acc, time.Now())
+	if msg, _ := connErr(); !strings.Contains(msg, "401") {
+		t.Fatalf("connection error after a 401 = %q", msg)
+	}
+}
+
+func TestLinkedInLoginsWarnAWeekBeforeExpiry(t *testing.T) {
+	now := time.Date(2026, 12, 9, 12, 0, 0, 0, time.UTC)
+	views, n := connViews([]store.Connection{
+		{Platform: "linkedin", ExpiresAt: now.Add(5 * 24 * time.Hour).Unix()},
+		{Platform: "linkedin", ExpiresAt: now.Add(30 * 24 * time.Hour).Unix()},
+		{Platform: "youtube", ExpiresAt: now.Add(time.Hour).Unix()}, // refreshes itself
+	}, now)
+	if n != 1 || !strings.Contains(views[0].Warn, "Dec 14") || views[1].Warn != "" || views[2].Warn != "" {
+		t.Fatalf("warnings=%d views=%+v", n, views)
 	}
 }
