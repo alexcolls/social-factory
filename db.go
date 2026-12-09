@@ -104,7 +104,12 @@ type Post struct {
 	ID, ClipID, ConnectionID       int64
 	ExternalID, URL, Status, Error string
 	PublishedAt                    int64
+	Stats
+	StatsAt int64
 }
+
+// Stats are a post's public numbers; Views is 0 where the platform doesn't report it.
+type Stats struct{ Views, Likes, Replies int64 }
 
 type Comment struct {
 	ID, PostID                                        int64

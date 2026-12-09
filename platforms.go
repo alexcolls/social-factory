@@ -27,6 +27,7 @@ type Platform interface {
 	Publish(ctx context.Context, tok string, c Connection, clip Clip, v Video) (id, url string, err error)
 	Comments(ctx context.Context, tok string, c Connection, postID string) ([]Comment, error)
 	Reply(ctx context.Context, tok string, c Connection, commentID, text string) error
+	Stats(ctx context.Context, tok string, c Connection, postID string) (Stats, error) // ErrUnsupported if none
 }
 
 // Video is the clip to publish: its bytes, and a signed public link for APIs that fetch by URL.

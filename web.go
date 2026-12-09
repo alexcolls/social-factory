@@ -199,7 +199,8 @@ func (a *App) renderAccount(w http.ResponseWriter, r *http.Request, owner int64,
 }
 
 func (a *App) postsByClip(accountID int64) (map[int64][]postView, error) {
-	rows, err := a.db.Query(`SELECT p.id, p.clip_id, p.connection_id, p.external_id, p.url, p.status, p.error, p.published_at, n.platform, n.handle
+	rows, err := a.db.Query(`SELECT p.id, p.clip_id, p.connection_id, p.external_id, p.url, p.status, p.error, p.published_at,
+		p.views, p.likes, p.replies, p.stats_at, n.platform, n.handle
 		FROM posts p JOIN connections n ON n.id=p.connection_id WHERE n.account_id=? ORDER BY p.published_at`, accountID)
 	if err != nil {
 		return nil, err
@@ -208,7 +209,8 @@ func (a *App) postsByClip(accountID int64) (map[int64][]postView, error) {
 	out := map[int64][]postView{}
 	for rows.Next() {
 		var p postView
-		if err := rows.Scan(&p.ID, &p.ClipID, &p.ConnectionID, &p.ExternalID, &p.URL, &p.Status, &p.Error, &p.PublishedAt, &p.Platform, &p.Handle); err != nil {
+		if err := rows.Scan(&p.ID, &p.ClipID, &p.ConnectionID, &p.ExternalID, &p.URL, &p.Status, &p.Error, &p.PublishedAt,
+			&p.Views, &p.Likes, &p.Replies, &p.StatsAt, &p.Platform, &p.Handle); err != nil {
 			return nil, err
 		}
 		out[p.ClipID] = append(out[p.ClipID], p)

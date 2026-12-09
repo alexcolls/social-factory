@@ -43,7 +43,8 @@ const ideateSystem = `You plan short vertical (9:16) video clips for one social 
 Each idea has: a hook (what grabs attention in the first second), a video_prompt for a text-to-video model
 (concrete visuals, camera, lighting, motion, style; no on-screen text, no real people's likenesses, no logos),
 a caption in the account's voice, and 3-6 hashtags without spaces.
-Learn from the owner's past decisions: repeat what they approved, avoid what they rejected and why.`
+Learn from the owner's past decisions: repeat what they approved, avoid what they rejected and why.
+When posting results are given, lean toward what the audience responded to, within what the owner approves.`
 
 func profile(acc Account) string {
 	var b strings.Builder
@@ -54,7 +55,63 @@ func profile(acc Account) string {
 	return b.String()
 }
 
-func ideationPrompt(acc Account, approved, rejected []Clip, n int) string {
+type perf struct {
+	Clip
+	Stats
+}
+
+// performance ranks the account's posted clips by audience response, once their stats have had 2 days to settle.
+// ponytail: score is likes + 3×replies summed over platforms (views aren't reported everywhere);
+// normalize per platform if one network dwarfs the others.
+func (a *App) performance(accountID int64, now time.Time) (top, bottom []perf, err error) {
+	rows, err := a.db.Query(`SELECT `+clipCols+`, SUM(p.views), SUM(p.likes), SUM(p.replies)
+		FROM clips c JOIN posts p ON p.clip_id=c.id
+		WHERE c.account_id=? AND p.stats_at>0 AND p.published_at<?
+		GROUP BY c.id ORDER BY SUM(p.likes)+3*SUM(p.replies) DESC, c.id LIMIT 200`,
+		accountID, now.Add(-48*time.Hour).Unix())
+	if err != nil {
+		return nil, nil, err
+	}
+	defer rows.Close()
+	var all []perf
+	for rows.Next() {
+		var p perf
+		c := &p.Clip
+		if err := rows.Scan(&c.ID, &c.AccountID, &c.Status, &c.Hook, &c.VideoPrompt, &c.Caption, &c.Hashtags, &c.HFRequestID,
+			&c.VideoPath, &c.CostUSD, &c.Error, &c.Reason, &c.Tags, &c.CreatedAt, &c.ReviewedAt,
+			&p.Views, &p.Likes, &p.Replies); err != nil {
+			return nil, nil, err
+		}
+		all = append(all, p)
+	}
+	k := min(5, len(all)/2) // with fewer than 2 ranked clips there's nothing to compare
+	return all[:k], all[len(all)-k:], rows.Err()
+}
+
+func perfSection(top, bottom []perf) string {
+	if len(top) == 0 {
+		return ""
+	}
+	var b strings.Builder
+	line := func(p perf) {
+		fmt.Fprintf(&b, "- prompt: %q caption: %q (likes %d, replies %d", p.VideoPrompt, p.Caption, p.Likes, p.Replies)
+		if p.Views > 0 {
+			fmt.Fprintf(&b, ", views %d", p.Views)
+		}
+		b.WriteString(")\n")
+	}
+	b.WriteString("\nBEST performing posted clips (the audience liked these most):\n")
+	for _, p := range top {
+		line(p)
+	}
+	b.WriteString("\nWORST performing posted clips:\n")
+	for _, p := range bottom {
+		line(p)
+	}
+	return b.String()
+}
+
+func ideationPrompt(acc Account, approved, rejected []Clip, performance string, n int) string {
 	var b strings.Builder
 	b.WriteString(profile(acc))
 	if len(approved) > 0 {
@@ -69,6 +126,7 @@ func ideationPrompt(acc Account, approved, rejected []Clip, n int) string {
 			fmt.Fprintf(&b, "- prompt: %q caption: %q reason: %q tags: %q\n", c.VideoPrompt, c.Caption, c.Reason, c.Tags)
 		}
 	}
+	b.WriteString(performance)
 	fmt.Fprintf(&b, "\nPlan %d new, varied clip ideas.", n)
 	return b.String()
 }
@@ -82,8 +140,13 @@ func (a *App) ideate(ctx context.Context, acc Account, n int) ([]Idea, error) {
 	if err != nil {
 		return nil, err
 	}
+	top, bottom, err := a.performance(acc.ID, time.Now())
+	if err != nil {
+		return nil, err
+	}
 	var out struct{ Ideas []Idea }
-	if err := a.llm.JSON(ctx, acc.LLMModel, ideateSystem, ideationPrompt(acc, approved, rejected, n), "clip_ideas", ideasSchema, &out); err != nil {
+	prompt := ideationPrompt(acc, approved, rejected, perfSection(top, bottom), n)
+	if err := a.llm.JSON(ctx, acc.LLMModel, ideateSystem, prompt, "clip_ideas", ideasSchema, &out); err != nil {
 		return nil, err
 	}
 	if len(out.Ideas) > n {
@@ -237,8 +300,8 @@ func (a *App) review(owner, clipID int64, approve bool, caption, hashtagsText, r
 const notesEvery = 10
 
 const notesSystem = `You maintain short style notes for an AI that plans video clips for one social media account.
-Rewrite the notes using the owner's latest approve/reject decisions: keep what still holds, add new lessons,
-drop what the decisions contradict. Max 12 bullet points, concrete and actionable.`
+Rewrite the notes using the owner's latest approve/reject decisions and, when given, how posted clips performed:
+keep what still holds, add new lessons, drop what the evidence contradicts. The owner's taste comes first. Max 12 bullet points, concrete and actionable.`
 
 // refreshStyleNotes rewrites an account's notes once notesEvery new reviews have piled up.
 func (a *App) refreshStyleNotes(ctx context.Context, acc Account, now time.Time) error {
@@ -256,6 +319,11 @@ func (a *App) refreshStyleNotes(ctx context.Context, acc Account, now time.Time)
 		}
 		b.WriteString("\n")
 	}
+	top, bottom, err := a.performance(acc.ID, now)
+	if err != nil {
+		return err
+	}
+	b.WriteString(perfSection(top, bottom))
 	var out struct {
 		Notes string `json:"notes"`
 	}

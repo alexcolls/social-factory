@@ -46,7 +46,9 @@ func (a *App) tick(ctx context.Context, now time.Time, comments bool) {
 		a.publishDue(ctx, acc, now)
 	}
 	if comments {
-		a.pollComments(ctx, now)
+		posts := a.recentPosts(now)
+		a.pollComments(ctx, now, posts)
+		a.pollStats(ctx, now, posts)
 	}
 }
 
@@ -119,37 +121,66 @@ func (a *App) publish(ctx context.Context, conn Connection, clip Clip, now time.
 	}
 }
 
-// pollComments pulls new comments on recent posts and drafts replies for the owner to approve.
-func (a *App) pollComments(ctx context.Context, now time.Time) {
-	type row struct {
-		post Post
-		conn Connection
-		clip Clip
-	}
-	rows, err := a.db.Query(`SELECT p.id, p.external_id, `+connCols+`, `+clipCols+`
+type postRow struct {
+	post Post
+	conn Connection
+	clip Clip
+}
+
+// recentPosts are published posts from the last 14 days on active accounts: the ones worth checking for comments and stats.
+func (a *App) recentPosts(now time.Time) []postRow {
+	rows, err := a.db.Query(`SELECT p.id, p.external_id, p.stats_at, `+connCols+`, `+clipCols+`
 		FROM posts p JOIN connections n ON n.id=p.connection_id JOIN clips c ON c.id=p.clip_id
 		JOIN accounts a ON a.id=n.account_id
 		WHERE p.status='published' AND p.external_id!='' AND p.published_at>? AND a.active=1`,
 		now.Add(-14*24*time.Hour).Unix())
 	if err != nil {
 		slog.Error("list posts", "err", err)
-		return
+		return nil
 	}
-	var todo []row
+	defer rows.Close()
+	var out []postRow
 	for rows.Next() {
-		var r row
+		var r postRow
 		c := &r.clip
-		if err := rows.Scan(&r.post.ID, &r.post.ExternalID,
+		if err := rows.Scan(&r.post.ID, &r.post.ExternalID, &r.post.StatsAt,
 			&r.conn.ID, &r.conn.AccountID, &r.conn.Platform, &r.conn.ExternalID, &r.conn.Handle, &r.conn.TokenEnc,
 			&c.ID, &c.AccountID, &c.Status, &c.Hook, &c.VideoPrompt, &c.Caption, &c.Hashtags, &c.HFRequestID,
 			&c.VideoPath, &c.CostUSD, &c.Error, &c.Reason, &c.Tags, &c.CreatedAt, &c.ReviewedAt); err != nil {
 			slog.Error("scan post", "err", err)
 			continue
 		}
-		todo = append(todo, r)
+		out = append(out, r)
 	}
-	rows.Close()
+	return out
+}
 
+// pollStats refreshes views, likes and replies twice a day; they feed the agent's next ideas.
+// ponytail: every 12h for 14 days is ~28 reads per post; on X each read costs API credit.
+func (a *App) pollStats(ctx context.Context, now time.Time, posts []postRow) {
+	for _, r := range posts {
+		p, ok := a.platforms[r.conn.Platform]
+		if !ok || now.Unix()-r.post.StatsAt < 12*3600 {
+			continue
+		}
+		tok, err := a.token(ctx, r.conn)
+		if err != nil {
+			continue
+		}
+		s, err := p.Stats(ctx, tok, r.conn, r.post.ExternalID)
+		if errors.Is(err, ErrUnsupported) {
+			continue
+		}
+		if err != nil {
+			slog.Warn("post stats", "post", r.post.ID, "err", err)
+			continue
+		}
+		a.db.Exec(`UPDATE posts SET views=?, likes=?, replies=?, stats_at=? WHERE id=?`, s.Views, s.Likes, s.Replies, now.Unix(), r.post.ID)
+	}
+}
+
+// pollComments pulls new comments on recent posts and drafts replies for the owner to approve.
+func (a *App) pollComments(ctx context.Context, now time.Time, todo []postRow) {
 	for _, r := range todo {
 		p, ok := a.platforms[r.conn.Platform]
 		if !ok {

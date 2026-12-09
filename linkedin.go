@@ -153,3 +153,8 @@ func (l *linkedin) Comments(context.Context, string, Connection, string) ([]Comm
 func (l *linkedin) Reply(context.Context, string, Connection, string, string) error {
 	return ErrUnsupported
 }
+
+// Stats: member post analytics need a restricted LinkedIn product.
+func (l *linkedin) Stats(context.Context, string, Connection, string) (Stats, error) {
+	return Stats{}, ErrUnsupported
+}

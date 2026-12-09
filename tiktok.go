@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/url"
 	"slices"
+	"strconv"
 	"time"
 
 	"golang.org/x/oauth2"
@@ -23,7 +24,7 @@ func (t *tiktok) Name() string { return "tiktok" }
 
 func (t *tiktok) AuthURL(redirect, state, _ string) string {
 	return "https://www.tiktok.com/v2/auth/authorize/?" + url.Values{
-		"client_key": {t.key}, "response_type": {"code"}, "scope": {"user.info.basic,video.publish"},
+		"client_key": {t.key}, "response_type": {"code"}, "scope": {"user.info.basic,video.publish,video.list"},
 		"redirect_uri": {redirect}, "state": {state},
 	}.Encode()
 }
@@ -186,4 +187,35 @@ func (t *tiktok) Comments(context.Context, string, Connection, string) ([]Commen
 
 func (t *tiktok) Reply(context.Context, string, Connection, string, string) error {
 	return ErrUnsupported
+}
+
+// Stats reads public posts (video.list scope). Private posts only have a publish id, so they have no stats.
+func (t *tiktok) Stats(ctx context.Context, tok string, _ Connection, postID string) (Stats, error) {
+	if _, err := strconv.ParseInt(postID, 10, 64); err != nil {
+		return Stats{}, ErrUnsupported
+	}
+	var r struct {
+		ttErr
+		Data struct {
+			Videos []struct {
+				Views    int64 `json:"view_count"`
+				Likes    int64 `json:"like_count"`
+				Comments int64 `json:"comment_count"`
+			} `json:"videos"`
+		} `json:"data"`
+	}
+	hdr := bearer(tok)
+	hdr["Content-Type"] = "application/json; charset=UTF-8"
+	body := map[string]any{"filters": map[string]any{"video_ids": []string{postID}}}
+	if _, err := call(ctx, "POST", ttAPI+"/video/query/?fields=id,view_count,like_count,comment_count", hdr, body, &r); err != nil {
+		return Stats{}, err
+	}
+	if err := r.err(); err != nil {
+		return Stats{}, err
+	}
+	if len(r.Data.Videos) == 0 {
+		return Stats{}, errors.New("tiktok: video not found")
+	}
+	v := r.Data.Videos[0]
+	return Stats{Views: v.Views, Likes: v.Likes, Replies: v.Comments}, nil
 }

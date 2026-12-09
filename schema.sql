@@ -71,6 +71,10 @@ CREATE TABLE IF NOT EXISTS posts (
   status        TEXT NOT NULL CHECK (status IN ('published','failed')),
   error         TEXT NOT NULL DEFAULT '',
   published_at  INTEGER NOT NULL,
+  views         INTEGER NOT NULL DEFAULT 0,
+  likes         INTEGER NOT NULL DEFAULT 0,
+  replies       INTEGER NOT NULL DEFAULT 0,
+  stats_at      INTEGER NOT NULL DEFAULT 0, -- 0: no stats (yet, or the platform has no API for them)
   UNIQUE (clip_id, connection_id)
 );
 

@@ -121,3 +121,8 @@ func (f *facebook) Reply(ctx context.Context, tok string, _ Connection, commentI
 	_, err := call(ctx, "POST", fbGraph+"/"+commentID+"/comments", nil, url.Values{"message": {text}, "access_token": {tok}}, nil)
 	return err
 }
+
+// Stats: Meta doesn't document engagement counts for Page reels, so they aren't read.
+func (f *facebook) Stats(context.Context, string, Connection, string) (Stats, error) {
+	return Stats{}, ErrUnsupported
+}

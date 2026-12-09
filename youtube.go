@@ -127,3 +127,23 @@ func (y *youtube) Reply(ctx context.Context, tok string, _ Connection, commentID
 	_, err := call(ctx, "POST", ytAPI+"/comments?part=snippet", bearer(tok), body, nil)
 	return err
 }
+
+func (y *youtube) Stats(ctx context.Context, tok string, _ Connection, postID string) (Stats, error) {
+	var r struct {
+		Items []struct {
+			Statistics struct {
+				Views    int64 `json:"viewCount,string"`
+				Likes    int64 `json:"likeCount,string"`
+				Comments int64 `json:"commentCount,string"`
+			}
+		}
+	}
+	if _, err := call(ctx, "GET", ytAPI+"/videos?part=statistics&id="+url.QueryEscape(postID), bearer(tok), nil, &r); err != nil {
+		return Stats{}, err
+	}
+	if len(r.Items) == 0 {
+		return Stats{}, errors.New("youtube: video not found")
+	}
+	s := r.Items[0].Statistics
+	return Stats{Views: s.Views, Likes: s.Likes, Replies: s.Comments}, nil
+}

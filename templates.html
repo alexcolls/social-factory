@@ -102,6 +102,7 @@ fieldset{border:1px solid var(--line);border-radius:6px}
 <p>{{.Caption}}<br><span class="muted">{{.Hashtags}}</span></p>
 {{range index $.Posts .ID}}<p>{{.Platform}}{{if .Handle}} @{{.Handle}}{{end}}:
 {{if eq .Status "published"}}<span class="ok">posted {{date .PublishedAt}}</span>{{if .URL}} <a href="{{.URL}}" target="_blank" rel="noopener">view</a>{{end}}
+{{if .StatsAt}}<br><span class="muted">{{if .Views}}{{.Views}} views · {{end}}{{.Likes}} likes · {{.Replies}} replies</span>{{end}}
 {{else}}<span class="bad">failed</span> <span class="muted">{{.Error}}</span>
 <form method="post" action="/posts/{{.ID}}/retry" style="display:inline"><button>Retry</button></form>{{end}}</p>
 {{else}}<p class="muted">Not posted yet.</p>{{end}}

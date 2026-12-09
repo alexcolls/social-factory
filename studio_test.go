@@ -76,6 +76,9 @@ func (p *fakePlatform) Comments(context.Context, string, Connection, string) ([]
 	return nil, ErrUnsupported
 }
 func (p *fakePlatform) Reply(context.Context, string, Connection, string, string) error { return nil }
+func (p *fakePlatform) Stats(context.Context, string, Connection, string) (Stats, error) {
+	return Stats{Views: 100, Likes: 7, Replies: 2}, nil
+}
 
 func newTestApp(t *testing.T, f *fakeAPIs) (*App, *fakePlatform) {
 	dir := t.TempDir()
@@ -120,8 +123,10 @@ func TestIdeationPromptLearnsFromReviews(t *testing.T) {
 	acc := Account{Name: "Coffee", Niche: "espresso", StyleNotes: "- close-ups beat wide shots"}
 	p := ideationPrompt(acc,
 		[]Clip{{VideoPrompt: "macro crema", Caption: "yes"}},
-		[]Clip{{VideoPrompt: "busy cafe", Caption: "no", Reason: "too generic", Tags: "weak hook"}}, 3)
-	for _, want := range []string{"close-ups beat wide shots", "APPROVED", "macro crema", "REJECTED", "too generic", "weak hook", "Plan 3"} {
+		[]Clip{{VideoPrompt: "busy cafe", Caption: "no", Reason: "too generic", Tags: "weak hook"}},
+		perfSection([]perf{{Clip{VideoPrompt: "slow pour"}, Stats{Likes: 90, Replies: 4}}}, []perf{{Clip{VideoPrompt: "menu board"}, Stats{Likes: 1}}}), 3)
+	for _, want := range []string{"close-ups beat wide shots", "APPROVED", "macro crema", "REJECTED", "too generic", "weak hook",
+		"BEST", "slow pour", "likes 90", "WORST", "menu board", "Plan 3"} {
 		if !strings.Contains(p, want) {
 			t.Errorf("prompt missing %q:\n%s", want, p)
 		}
@@ -321,4 +326,46 @@ func TestSignupNeedsInviteAndCantTakeOverEmails(t *testing.T) {
 		t.Error("existing owner's password was changed by signup")
 	}
 	failures.m = map[string][]time.Time{}
+}
+
+func TestStatsFeedPerformanceRanking(t *testing.T) {
+	f := newFakeAPIs(t)
+	a, _ := newTestApp(t, f)
+	owner := mustExec(t, a, `INSERT INTO owners(email, pw_hash) VALUES('a@x.io', 'h')`)
+	acc := newAccount(t, a, owner)
+	tok, _ := json.Marshal(oauth2.Token{AccessToken: "tok"})
+	conn := mustExec(t, a, `INSERT INTO connections(account_id, platform, external_id, token_enc) VALUES(?, 'fake', 'me', ?)`, acc.ID, a.seal(tok))
+	now := time.Now()
+	old := now.Add(-3 * 24 * time.Hour).Unix()
+	post := func(prompt string, likes, replies int64) {
+		c := mustExec(t, a, `INSERT INTO clips(account_id, status, video_prompt, created_at) VALUES(?, 'approved', ?, 0)`, acc.ID, prompt)
+		mustExec(t, a, `INSERT INTO posts(clip_id, connection_id, external_id, status, published_at, likes, replies, stats_at)
+			VALUES(?, ?, ?, 'published', ?, ?, ?, ?)`, c, conn, prompt, old, likes, replies, old)
+	}
+	post("hit", 50, 10)
+	post("ok", 20, 0)
+	post("flop", 1, 0)
+	post("meh", 5, 1)
+
+	top, bottom, err := a.performance(acc.ID, now)
+	if err != nil || len(top) != 2 || top[0].VideoPrompt != "hit" || bottom[1].VideoPrompt != "flop" {
+		t.Fatalf("ranking: top=%v bottom=%v err=%v", top, bottom, err)
+	}
+
+	// pollStats refreshes stale stats from the platform.
+	a.pollStats(context.Background(), now, a.recentPosts(now))
+	var likes, statsAt int64
+	a.db.QueryRow(`SELECT likes, stats_at FROM posts WHERE external_id='hit'`).Scan(&likes, &statsAt)
+	if likes != 7 || statsAt != now.Unix() {
+		t.Fatalf("stats not refreshed: likes=%d stats_at=%d", likes, statsAt)
+	}
+
+	// The drive shows them.
+	v := accountView{Account: acc, Tab: "drive"}
+	v.Clips, _ = a.accountClips(acc.ID, `c.status='approved'`)
+	v.Posts, _ = a.postsByClip(acc.ID)
+	var page strings.Builder
+	if err := tmpl.ExecuteTemplate(&page, "account", v); err != nil || !strings.Contains(page.String(), "100 views · 7 likes · 2 replies") {
+		t.Fatalf("drive page missing stats (err=%v)", err)
+	}
 }

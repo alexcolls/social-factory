@@ -153,3 +153,14 @@ func (g *instagram) Reply(ctx context.Context, tok string, _ Connection, comment
 	_, err := call(ctx, "POST", igGraph+"/"+commentID+"/replies", nil, url.Values{"message": {text}, "access_token": {tok}}, nil)
 	return err
 }
+
+// Stats reads likes and comments; views need the extra insights permission, so they're left out.
+func (g *instagram) Stats(ctx context.Context, tok string, _ Connection, postID string) (Stats, error) {
+	var r struct {
+		Likes    int64 `json:"like_count"`
+		Comments int64 `json:"comments_count"`
+	}
+	u := igGraph + "/" + postID + "?fields=like_count,comments_count&access_token=" + url.QueryEscape(tok)
+	_, err := call(ctx, "GET", u, nil, nil, &r)
+	return Stats{Likes: r.Likes, Replies: r.Comments}, err
+}

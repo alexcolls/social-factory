@@ -138,3 +138,19 @@ func (x *xPlatform) Reply(ctx context.Context, tok string, _ Connection, comment
 	_, err := call(ctx, "POST", xAPI+"/tweets", bearer(tok), body, nil)
 	return err
 }
+
+// Stats reads public_metrics; each call is billed as one post read.
+func (x *xPlatform) Stats(ctx context.Context, tok string, _ Connection, postID string) (Stats, error) {
+	var r struct {
+		Data struct {
+			M struct {
+				Impressions int64 `json:"impression_count"`
+				Likes       int64 `json:"like_count"`
+				Replies     int64 `json:"reply_count"`
+			} `json:"public_metrics"`
+		}
+	}
+	u := xAPI + "/tweets/" + url.PathEscape(postID) + "?tweet.fields=public_metrics"
+	_, err := call(ctx, "GET", u, bearer(tok), nil, &r)
+	return Stats{Views: r.Data.M.Impressions, Likes: r.Data.M.Likes, Replies: r.Data.M.Replies}, err
+}
