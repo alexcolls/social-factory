@@ -4,6 +4,11 @@ services:
   app:
     build: .
     env_file: .env
+    # Pinned over whatever .env says: a relative DATA_DIR would land in the container's
+    # home instead of the volume and vanish on the next rebuild, and Caddy proxies to :8080.
+    environment:
+      DATA_DIR: /data
+      ADDR: ":8080"
     volumes: [data:/data]
     restart: unless-stopped
   caddy:
