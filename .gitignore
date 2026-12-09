@@ -1,3 +1,24 @@
-/data/
+# Secrets: every env file stays local; only the template is committed.
 .env
+.env.*
+!.env.example
+
+# Runtime data: SQLite database (with encrypted OAuth tokens) and generated clips.
+/data/
+*.db
+*.db-shm
+*.db-wal
+*.part
+
+# Build output
 /the-social-factory
+*.exe
+*.test
+*.out
+coverage.*
+
+# Editors and OS
+.idea/
+.vscode/
+*.swp
+.DS_Store
