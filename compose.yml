@@ -1,0 +1,17 @@
+# DOMAIN must point at this machine with ports 80 and 443 open; Caddy gets the TLS certificate.
+# Set BASE_URL=https://$DOMAIN in .env.
+services:
+  app:
+    build: .
+    env_file: .env
+    volumes: [data:/data]
+    restart: unless-stopped
+  caddy:
+    image: caddy:2-alpine
+    command: caddy reverse-proxy --from ${DOMAIN:?set DOMAIN} --to app:8080
+    ports: ["80:80", "443:443"]
+    volumes: [caddy:/data]
+    restart: unless-stopped
+volumes:
+  data:
+  caddy:
