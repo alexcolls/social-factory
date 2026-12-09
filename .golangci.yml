@@ -1,0 +1,16 @@
+version: "2"
+linters:
+  default: standard
+  disable:
+    # Ignored errors here are deliberate: deferred Close, writes to in-memory buffers and hashes,
+    # and best-effort database writes that the next scheduler tick repeats. CONTRIBUTING.md asks
+    # for a comment wherever the reason isn't obvious. vet, staticcheck, unused and ineffassign stay on.
+    - errcheck
+formatters:
+  enable:
+    - gofmt
+    - goimports
+  settings:
+    goimports:
+      local-prefixes:
+        - github.com/alexcolls/the-social-factory

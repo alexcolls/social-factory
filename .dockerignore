@@ -1,4 +1,19 @@
-.git
-data
+# Only go.mod, go.sum, cmd/ and internal/ are needed to build the image. Keep secrets, local data
+# and everything else out of the build context.
 .env
-the-social-factory
+.env.*
+!.env.example
+/data/
+*.db
+*.db-shm
+*.db-wal
+
+.git
+.github
+docs/
+*.md
+Makefile
+compose.yml
+/the-social-factory
+/dist/
+coverage.*
