@@ -1,4 +1,4 @@
-package main
+package platform
 
 import (
 	"context"
@@ -9,6 +9,9 @@ import (
 	"unicode"
 
 	"golang.org/x/oauth2"
+
+	"github.com/alexcolls/the-social-factory/internal/httpx"
+	"github.com/alexcolls/the-social-factory/internal/store"
 )
 
 // LinkedIn member posts via the Videos and Posts APIs ("Share on LinkedIn" product, w_member_social).
@@ -38,20 +41,20 @@ func (l *linkedin) Exchange(ctx context.Context, redirect, code, verifier string
 		return nil, err
 	}
 	var me struct{ Sub, Name string }
-	if _, err := call(ctx, "GET", "https://api.linkedin.com/v2/userinfo", bearer(tok.AccessToken), nil, &me); err != nil {
+	if _, err := httpx.Call(ctx, "GET", "https://api.linkedin.com/v2/userinfo", httpx.Bearer(tok.AccessToken), nil, &me); err != nil {
 		return nil, err
 	}
 	return []Linked{{ExternalID: me.Sub, Handle: me.Name, Token: tok}}, nil
 }
 
 func liHdr(tok string) map[string]string {
-	h := bearer(tok)
+	h := httpx.Bearer(tok)
 	h["LinkedIn-Version"] = liVersion
 	h["X-Restli-Protocol-Version"] = "2.0.0"
 	return h
 }
 
-func (l *linkedin) Publish(ctx context.Context, tok string, c Connection, clip Clip, v Video) (string, string, error) {
+func (l *linkedin) Publish(ctx context.Context, tok string, c store.Connection, clip store.Clip, v Video) (string, string, error) {
 	video := v.Data
 	owner := "urn:li:person:" + c.ExternalID
 	var init struct {
@@ -67,7 +70,7 @@ func (l *linkedin) Publish(ctx context.Context, tok string, c Connection, clip C
 	}
 	body := map[string]any{"initializeUploadRequest": map[string]any{
 		"owner": owner, "fileSizeBytes": len(video), "uploadCaptions": false, "uploadThumbnail": false}}
-	if _, err := call(ctx, "POST", liAPI+"/videos?action=initializeUpload", liHdr(tok), body, &init); err != nil {
+	if _, err := httpx.Call(ctx, "POST", liAPI+"/videos?action=initializeUpload", liHdr(tok), body, &init); err != nil {
 		return "", "", err
 	}
 	var etags []string
@@ -75,7 +78,7 @@ func (l *linkedin) Publish(ctx context.Context, tok string, c Connection, clip C
 		if in.FirstByte < 0 || in.LastByte >= len(video) || in.FirstByte > in.LastByte {
 			return "", "", errors.New("linkedin: bad upload byte range")
 		}
-		h, err := call(ctx, "PUT", in.UploadURL, map[string]string{"Content-Type": "application/octet-stream"},
+		h, err := httpx.Call(ctx, "PUT", in.UploadURL, map[string]string{"Content-Type": "application/octet-stream"},
 			video[in.FirstByte:in.LastByte+1], nil)
 		if err != nil {
 			return "", "", err
@@ -84,12 +87,12 @@ func (l *linkedin) Publish(ctx context.Context, tok string, c Connection, clip C
 	}
 	fin := map[string]any{"finalizeUploadRequest": map[string]any{
 		"video": init.Value.Video, "uploadToken": init.Value.UploadToken, "uploadedPartIds": etags}}
-	if _, err := call(ctx, "POST", liAPI+"/videos?action=finalizeUpload", liHdr(tok), fin, nil); err != nil {
+	if _, err := httpx.Call(ctx, "POST", liAPI+"/videos?action=finalizeUpload", liHdr(tok), fin, nil); err != nil {
 		return "", "", err
 	}
-	err := poll(ctx, 5*time.Second, 60, func() (bool, error) {
+	err := httpx.Poll(ctx, 5*time.Second, 60, func() (bool, error) {
 		var v struct{ Status string }
-		if _, err := call(ctx, "GET", liAPI+"/videos/"+url.PathEscape(init.Value.Video), liHdr(tok), nil, &v); err != nil {
+		if _, err := httpx.Call(ctx, "GET", liAPI+"/videos/"+url.PathEscape(init.Value.Video), liHdr(tok), nil, &v); err != nil {
 			return false, err
 		}
 		if v.Status == "PROCESSING_FAILED" {
@@ -106,11 +109,11 @@ func (l *linkedin) Publish(ctx context.Context, tok string, c Connection, clip C
 		"visibility": "PUBLIC",
 		"distribution": map[string]any{
 			"feedDistribution": "MAIN_FEED", "targetEntities": []any{}, "thirdPartyDistributionChannels": []any{}},
-		"content":                   map[string]any{"media": map[string]any{"title": trunc(clip.Hook, 200), "id": init.Value.Video}},
+		"content":                   map[string]any{"media": map[string]any{"title": httpx.Trunc(clip.Hook, 200), "id": init.Value.Video}},
 		"lifecycleState":            "PUBLISHED",
 		"isReshareDisabledByAuthor": false,
 	}
-	h, err := call(ctx, "POST", liAPI+"/posts", liHdr(tok), post, nil)
+	h, err := httpx.Call(ctx, "POST", liAPI+"/posts", liHdr(tok), post, nil)
 	if err != nil {
 		return "", "", err
 	}
@@ -120,9 +123,9 @@ func (l *linkedin) Publish(ctx context.Context, tok string, c Connection, clip C
 
 // liText escapes the caption for LinkedIn's "little" text format, where characters like # ( ) @ are markup,
 // then appends the hashtags unescaped (reduced to letters and digits) so they stay hashtags.
-func liText(c Clip) string {
+func liText(c store.Clip) string {
 	var b strings.Builder
-	for _, r := range trunc(c.Caption, 2700) {
+	for _, r := range httpx.Trunc(c.Caption, 2700) {
 		if strings.ContainsRune(`|{}@[]()<>#\*_~`, r) {
 			b.WriteRune('\\')
 		}
@@ -146,15 +149,15 @@ func liText(c Clip) string {
 	return b.String()
 }
 
-func (l *linkedin) Comments(context.Context, string, Connection, string) ([]Comment, error) {
+func (l *linkedin) Comments(context.Context, string, store.Connection, string) ([]store.Comment, error) {
 	return nil, ErrUnsupported
 }
 
-func (l *linkedin) Reply(context.Context, string, Connection, string, string) error {
+func (l *linkedin) Reply(context.Context, string, store.Connection, string, string) error {
 	return ErrUnsupported
 }
 
 // Stats: member post analytics need a restricted LinkedIn product.
-func (l *linkedin) Stats(context.Context, string, Connection, string) (Stats, error) {
-	return Stats{}, ErrUnsupported
+func (l *linkedin) Stats(context.Context, string, store.Connection, string) (store.Stats, error) {
+	return store.Stats{}, ErrUnsupported
 }

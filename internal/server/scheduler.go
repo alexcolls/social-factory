@@ -1,4 +1,4 @@
-package main
+package server
 
 import (
 	"context"
@@ -7,6 +7,9 @@ import (
 	"log/slog"
 	"os"
 	"time"
+
+	"github.com/alexcolls/the-social-factory/internal/platform"
+	"github.com/alexcolls/the-social-factory/internal/store"
 )
 
 func (a *App) runScheduler(ctx context.Context) {
@@ -30,17 +33,17 @@ func (a *App) runScheduler(ctx context.Context) {
 
 // ponytail: jobs run one after another, so a slow upload delays the rest; add a worker pool per job if accounts grow.
 func (a *App) tick(ctx context.Context, now time.Time, comments bool) {
-	a.pollGenerations(ctx)
-	accs, err := queryAll(a.db, scanAccount, `SELECT `+accountCols+` FROM accounts WHERE active=1`)
+	a.studio.PollGenerations(ctx)
+	accs, err := store.QueryAll(a.db, store.ScanAccount, `SELECT `+store.AccountCols+` FROM accounts WHERE active=1`)
 	if err != nil {
 		slog.Error("list accounts", "err", err)
 		return
 	}
 	for _, acc := range accs {
-		if _, err := a.generate(ctx, acc, acc.QueueTarget, false, now); err != nil {
+		if _, err := a.studio.Generate(ctx, acc, acc.QueueTarget, false, now); err != nil {
 			slog.Warn("generate", "account", acc.ID, "err", err)
 		}
-		if err := a.refreshStyleNotes(ctx, acc, now); err != nil {
+		if err := a.studio.RefreshStyleNotes(ctx, acc, now); err != nil {
 			slog.Warn("style notes", "account", acc.ID, "err", err)
 		}
 		a.publishDue(ctx, acc, now)
@@ -54,7 +57,7 @@ func (a *App) tick(ctx context.Context, now time.Time, comments bool) {
 
 // slotOpen spreads posts_per_day evenly over the posting window: post k is due once
 // the window is k/posts_per_day through, and nothing posts outside the window.
-func slotOpen(acc Account, now time.Time, postedToday int) bool {
+func slotOpen(acc store.Account, now time.Time, postedToday int) bool {
 	if postedToday >= acc.PostsPerDay || acc.WindowEnd <= acc.WindowStart {
 		return false
 	}
@@ -67,8 +70,8 @@ func slotOpen(acc Account, now time.Time, postedToday int) bool {
 
 // publishDue posts the oldest approved clip that a connection hasn't had yet, when its slot is open.
 // No approved clip means no post.
-func (a *App) publishDue(ctx context.Context, acc Account, now time.Time) {
-	conns, err := a.connections(acc.ID)
+func (a *App) publishDue(ctx context.Context, acc store.Account, now time.Time) {
+	conns, err := a.db.Connections(acc.ID)
 	if err != nil {
 		slog.Error("list connections", "account", acc.ID, "err", err)
 		return
@@ -82,7 +85,7 @@ func (a *App) publishDue(ctx context.Context, acc Account, now time.Time) {
 		if !slotOpen(acc, now, tried) {
 			continue
 		}
-		clip, err := scanClip(a.db.QueryRow(`SELECT `+clipCols+` FROM clips c
+		clip, err := store.ScanClip(a.db.QueryRow(`SELECT `+store.ClipCols+` FROM clips c
 			WHERE c.account_id=? AND c.status='approved' AND c.video_path!=''
 			AND NOT EXISTS (SELECT 1 FROM posts p WHERE p.clip_id=c.id AND p.connection_id=?)
 			ORDER BY c.reviewed_at LIMIT 1`, acc.ID, conn.ID))
@@ -97,7 +100,7 @@ func (a *App) publishDue(ctx context.Context, acc Account, now time.Time) {
 	}
 }
 
-func (a *App) publish(ctx context.Context, conn Connection, clip Clip, now time.Time) {
+func (a *App) publish(ctx context.Context, conn store.Connection, clip store.Clip, now time.Time) {
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Minute)
 	defer cancel()
 	var id, url string
@@ -106,7 +109,7 @@ func (a *App) publish(ctx context.Context, conn Connection, clip Clip, now time.
 		var data []byte
 		// ponytail: whole clip in memory; short clips are a few MB, stream if long videos ever get added.
 		if data, err = os.ReadFile(clip.VideoPath); err == nil {
-			v := Video{Data: data, URL: a.mediaURL(clip.ID, now.Add(2*time.Hour))}
+			v := platform.Video{Data: data, URL: a.mediaURL(clip.ID, now.Add(2*time.Hour))}
 			id, url, err = a.platforms[conn.Platform].Publish(ctx, tok, conn, clip, v)
 		}
 	}
@@ -122,14 +125,14 @@ func (a *App) publish(ctx context.Context, conn Connection, clip Clip, now time.
 }
 
 type postRow struct {
-	post Post
-	conn Connection
-	clip Clip
+	post store.Post
+	conn store.Connection
+	clip store.Clip
 }
 
 // recentPosts are published posts from the last 14 days on active accounts: the ones worth checking for comments and stats.
 func (a *App) recentPosts(now time.Time) []postRow {
-	rows, err := a.db.Query(`SELECT p.id, p.external_id, p.stats_at, `+connCols+`, `+clipCols+`
+	rows, err := a.db.Query(`SELECT p.id, p.external_id, p.stats_at, `+store.ConnCols+`, `+store.ClipCols+`
 		FROM posts p JOIN connections n ON n.id=p.connection_id JOIN clips c ON c.id=p.clip_id
 		JOIN accounts a ON a.id=n.account_id
 		WHERE p.status='published' AND p.external_id!='' AND p.published_at>? AND a.active=1`,
@@ -168,7 +171,7 @@ func (a *App) pollStats(ctx context.Context, now time.Time, posts []postRow) {
 			continue
 		}
 		s, err := p.Stats(ctx, tok, r.conn, r.post.ExternalID)
-		if errors.Is(err, ErrUnsupported) {
+		if errors.Is(err, platform.ErrUnsupported) {
 			continue
 		}
 		if err != nil {
@@ -192,14 +195,14 @@ func (a *App) pollComments(ctx context.Context, now time.Time, todo []postRow) {
 			continue
 		}
 		list, err := p.Comments(ctx, tok, r.conn, r.post.ExternalID)
-		if errors.Is(err, ErrUnsupported) {
+		if errors.Is(err, platform.ErrUnsupported) {
 			continue
 		}
 		if err != nil {
 			slog.Warn("list comments", "post", r.post.ID, "err", err)
 			continue
 		}
-		acc, err := scanAccount(a.db.QueryRow(`SELECT `+accountCols+` FROM accounts WHERE id=?`, r.conn.AccountID))
+		acc, err := store.ScanAccount(a.db.QueryRow(`SELECT `+store.AccountCols+` FROM accounts WHERE id=?`, r.conn.AccountID))
 		if err != nil {
 			continue
 		}
@@ -216,7 +219,7 @@ func (a *App) pollComments(ctx context.Context, now time.Time, todo []postRow) {
 				continue // already seen
 			}
 			id, _ := res.LastInsertId()
-			draft, err := a.draftReply(ctx, acc, r.clip.Text(0), cm.Text)
+			draft, err := a.studio.DraftReply(ctx, acc, r.clip.Text(0), cm.Text)
 			if err != nil {
 				a.db.Exec(`UPDATE comments SET error=? WHERE id=?`, err.Error(), id)
 				continue

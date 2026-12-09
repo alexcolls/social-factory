@@ -1,4 +1,4 @@
-package main
+package platform
 
 import (
 	"context"
@@ -10,6 +10,9 @@ import (
 	"time"
 
 	"golang.org/x/oauth2"
+
+	"github.com/alexcolls/the-social-factory/internal/httpx"
+	"github.com/alexcolls/the-social-factory/internal/store"
 )
 
 // TikTok Content Posting API (direct post). Until TikTok audits the app, posts are private (SELF_ONLY).
@@ -42,7 +45,7 @@ func (t *tiktok) token(ctx context.Context, form url.Values) (*oauth2.Token, str
 	form.Set("client_key", t.key)
 	form.Set("client_secret", t.secret)
 	var r ttToken
-	if _, err := call(ctx, "POST", ttAPI+"/oauth/token/", nil, form, &r); err != nil {
+	if _, err := httpx.Call(ctx, "POST", ttAPI+"/oauth/token/", nil, form, &r); err != nil {
 		return nil, "", err
 	}
 	if r.Error != "" || r.AccessToken == "" {
@@ -65,7 +68,7 @@ func (t *tiktok) Exchange(ctx context.Context, redirect, code, _ string) ([]Link
 			} `json:"user"`
 		} `json:"data"`
 	}
-	if _, err := call(ctx, "GET", ttAPI+"/user/info/?fields=open_id,display_name", bearer(tok.AccessToken), nil, &r); err != nil {
+	if _, err := httpx.Call(ctx, "GET", ttAPI+"/user/info/?fields=open_id,display_name", httpx.Bearer(tok.AccessToken), nil, &r); err != nil {
 		return nil, err
 	}
 	return []Linked{{ExternalID: openID, Handle: r.Data.User.DisplayName, Token: tok}}, nil
@@ -90,9 +93,9 @@ func (e ttErr) err() error {
 	return nil
 }
 
-func (t *tiktok) Publish(ctx context.Context, tok string, _ Connection, clip Clip, v Video) (string, string, error) {
+func (t *tiktok) Publish(ctx context.Context, tok string, _ store.Connection, clip store.Clip, v Video) (string, string, error) {
 	video := v.Data
-	hdr := bearer(tok)
+	hdr := httpx.Bearer(tok)
 	hdr["Content-Type"] = "application/json; charset=UTF-8"
 
 	var info struct {
@@ -102,7 +105,7 @@ func (t *tiktok) Publish(ctx context.Context, tok string, _ Connection, clip Cli
 			PrivacyLevelOptions []string `json:"privacy_level_options"`
 		} `json:"data"`
 	}
-	if _, err := call(ctx, "POST", ttAPI+"/post/publish/creator_info/query/", hdr, nil, &info); err != nil {
+	if _, err := httpx.Call(ctx, "POST", ttAPI+"/post/publish/creator_info/query/", hdr, nil, &info); err != nil {
 		return "", "", err
 	}
 	if err := info.err(); err != nil {
@@ -134,28 +137,28 @@ func (t *tiktok) Publish(ctx context.Context, tok string, _ Connection, clip Cli
 		},
 		"source_info": map[string]any{"source": "FILE_UPLOAD", "video_size": n, "chunk_size": n, "total_chunk_count": 1},
 	}
-	if _, err := call(ctx, "POST", ttAPI+"/post/publish/video/init/", hdr, body, &init); err != nil {
+	if _, err := httpx.Call(ctx, "POST", ttAPI+"/post/publish/video/init/", hdr, body, &init); err != nil {
 		return "", "", err
 	}
 	if err := init.err(); err != nil {
 		return "", "", err
 	}
 	up := map[string]string{"Content-Type": "video/mp4", "Content-Range": fmt.Sprintf("bytes 0-%d/%d", n-1, n)}
-	if _, err := call(ctx, "PUT", init.Data.UploadURL, up, video, nil); err != nil {
+	if _, err := httpx.Call(ctx, "PUT", init.Data.UploadURL, up, video, nil); err != nil {
 		return "", "", err
 	}
 
 	var postID string
-	err := poll(ctx, 5*time.Second, 60, func() (bool, error) {
+	err := httpx.Poll(ctx, 5*time.Second, 60, func() (bool, error) {
 		var s struct {
 			ttErr
 			Data struct {
-				Status     string   `json:"status"`
-				FailReason string   `json:"fail_reason"`
-				PostIDs    []flexID `json:"publicaly_available_post_id"` // sic, TikTok's spelling
+				Status     string         `json:"status"`
+				FailReason string         `json:"fail_reason"`
+				PostIDs    []httpx.FlexID `json:"publicaly_available_post_id"` // sic, TikTok's spelling
 			} `json:"data"`
 		}
-		if _, err := call(ctx, "POST", ttAPI+"/post/publish/status/fetch/", hdr, map[string]string{"publish_id": init.Data.PublishID}, &s); err != nil {
+		if _, err := httpx.Call(ctx, "POST", ttAPI+"/post/publish/status/fetch/", hdr, map[string]string{"publish_id": init.Data.PublishID}, &s); err != nil {
 			return false, err
 		}
 		if err := s.err(); err != nil {
@@ -181,18 +184,18 @@ func (t *tiktok) Publish(ctx context.Context, tok string, _ Connection, clip Cli
 	return postID, "https://www.tiktok.com/@" + url.PathEscape(info.Data.Username) + "/video/" + postID, nil
 }
 
-func (t *tiktok) Comments(context.Context, string, Connection, string) ([]Comment, error) {
+func (t *tiktok) Comments(context.Context, string, store.Connection, string) ([]store.Comment, error) {
 	return nil, ErrUnsupported
 }
 
-func (t *tiktok) Reply(context.Context, string, Connection, string, string) error {
+func (t *tiktok) Reply(context.Context, string, store.Connection, string, string) error {
 	return ErrUnsupported
 }
 
 // Stats reads public posts (video.list scope). Private posts only have a publish id, so they have no stats.
-func (t *tiktok) Stats(ctx context.Context, tok string, _ Connection, postID string) (Stats, error) {
+func (t *tiktok) Stats(ctx context.Context, tok string, _ store.Connection, postID string) (store.Stats, error) {
 	if _, err := strconv.ParseInt(postID, 10, 64); err != nil {
-		return Stats{}, ErrUnsupported
+		return store.Stats{}, ErrUnsupported
 	}
 	var r struct {
 		ttErr
@@ -204,18 +207,18 @@ func (t *tiktok) Stats(ctx context.Context, tok string, _ Connection, postID str
 			} `json:"videos"`
 		} `json:"data"`
 	}
-	hdr := bearer(tok)
+	hdr := httpx.Bearer(tok)
 	hdr["Content-Type"] = "application/json; charset=UTF-8"
 	body := map[string]any{"filters": map[string]any{"video_ids": []string{postID}}}
-	if _, err := call(ctx, "POST", ttAPI+"/video/query/?fields=id,view_count,like_count,comment_count", hdr, body, &r); err != nil {
-		return Stats{}, err
+	if _, err := httpx.Call(ctx, "POST", ttAPI+"/video/query/?fields=id,view_count,like_count,comment_count", hdr, body, &r); err != nil {
+		return store.Stats{}, err
 	}
 	if err := r.err(); err != nil {
-		return Stats{}, err
+		return store.Stats{}, err
 	}
 	if len(r.Data.Videos) == 0 {
-		return Stats{}, errors.New("tiktok: video not found")
+		return store.Stats{}, errors.New("tiktok: video not found")
 	}
 	v := r.Data.Videos[0]
-	return Stats{Views: v.Views, Likes: v.Likes, Replies: v.Comments}, nil
+	return store.Stats{Views: v.Views, Likes: v.Likes, Replies: v.Comments}, nil
 }

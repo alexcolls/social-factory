@@ -1,0 +1,10 @@
+{{define "home"}}{{template "head"}}
+<h1>Accounts</h1>
+<div class="grid">
+{{range .}}<a class="card" href="/accounts/{{.ID}}"><strong>{{.Name}}</strong><br><span class="muted">{{.Niche}}{{if not .Active}} · paused{{end}}</span></a>{{end}}
+</div>
+<h2>New account</h2>
+<form method="post" action="/accounts" class="row" style="max-width:500px">
+<input name="name" placeholder="Account name" required aria-label="Account name"><button>Create</button>
+</form>
+{{template "foot"}}{{end}}

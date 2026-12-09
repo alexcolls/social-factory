@@ -1,4 +1,4 @@
-package main
+package platform
 
 import (
 	"context"
@@ -7,6 +7,9 @@ import (
 	"strconv"
 
 	"golang.org/x/oauth2"
+
+	"github.com/alexcolls/the-social-factory/internal/httpx"
+	"github.com/alexcolls/the-social-factory/internal/store"
 )
 
 // YouTube Shorts via Data API v3. Shorts are ordinary uploads: vertical and short.
@@ -41,7 +44,7 @@ func (y *youtube) Exchange(ctx context.Context, redirect, code, verifier string)
 			Snippet struct{ Title, CustomURL string }
 		}
 	}
-	if _, err := call(ctx, "GET", ytAPI+"/channels?part=snippet&mine=true", bearer(tok.AccessToken), nil, &r); err != nil {
+	if _, err := httpx.Call(ctx, "GET", ytAPI+"/channels?part=snippet&mine=true", httpx.Bearer(tok.AccessToken), nil, &r); err != nil {
 		return nil, err
 	}
 	if len(r.Items) == 0 {
@@ -55,7 +58,7 @@ func (y *youtube) Exchange(ctx context.Context, redirect, code, verifier string)
 	return []Linked{{ExternalID: ch.ID, Handle: handle, Token: tok}}, nil
 }
 
-func (y *youtube) Publish(ctx context.Context, tok string, _ Connection, clip Clip, v Video) (string, string, error) {
+func (y *youtube) Publish(ctx context.Context, tok string, _ store.Connection, clip store.Clip, v Video) (string, string, error) {
 	video := v.Data
 	title := clip.Hook
 	if title == "" {
@@ -63,7 +66,7 @@ func (y *youtube) Publish(ctx context.Context, tok string, _ Connection, clip Cl
 	}
 	meta := map[string]any{
 		"snippet": map[string]any{
-			"title":       trunc(title, 95),
+			"title":       httpx.Trunc(title, 95),
 			"description": clip.Text(4900) + "\n#Shorts",
 			"categoryId":  "22",
 		},
@@ -75,10 +78,10 @@ func (y *youtube) Publish(ctx context.Context, tok string, _ Connection, clip Cl
 		// Omitting this no longer means "no paid placement" (Nov 2026), so say it.
 		"paidProductPlacementDetails": map[string]any{"hasPaidProductPlacement": false},
 	}
-	hdr := bearer(tok)
+	hdr := httpx.Bearer(tok)
 	hdr["X-Upload-Content-Type"] = "video/mp4"
 	hdr["X-Upload-Content-Length"] = strconv.Itoa(len(video))
-	h, err := call(ctx, "POST", "https://www.googleapis.com/upload/youtube/v3/videos?uploadType=resumable&part=snippet,status,paidProductPlacementDetails", hdr, meta, nil)
+	h, err := httpx.Call(ctx, "POST", "https://www.googleapis.com/upload/youtube/v3/videos?uploadType=resumable&part=snippet,status,paidProductPlacementDetails", hdr, meta, nil)
 	if err != nil {
 		return "", "", err
 	}
@@ -86,16 +89,16 @@ func (y *youtube) Publish(ctx context.Context, tok string, _ Connection, clip Cl
 	if loc == "" {
 		return "", "", errors.New("youtube: no upload session URL")
 	}
-	up := bearer(tok)
+	up := httpx.Bearer(tok)
 	up["Content-Type"] = "video/mp4"
 	var res struct{ ID string }
-	if _, err := call(ctx, "PUT", loc, up, video, &res); err != nil {
+	if _, err := httpx.Call(ctx, "PUT", loc, up, video, &res); err != nil {
 		return "", "", err
 	}
 	return res.ID, "https://youtube.com/shorts/" + res.ID, nil
 }
 
-func (y *youtube) Comments(ctx context.Context, tok string, _ Connection, postID string) ([]Comment, error) {
+func (y *youtube) Comments(ctx context.Context, tok string, _ store.Connection, postID string) ([]store.Comment, error) {
 	var r struct {
 		Items []struct {
 			ID      string
@@ -110,25 +113,25 @@ func (y *youtube) Comments(ctx context.Context, tok string, _ Connection, postID
 		}
 	}
 	u := ytAPI + "/commentThreads?part=snippet&maxResults=50&order=time&videoId=" + url.QueryEscape(postID)
-	if _, err := call(ctx, "GET", u, bearer(tok), nil, &r); err != nil {
+	if _, err := httpx.Call(ctx, "GET", u, httpx.Bearer(tok), nil, &r); err != nil {
 		return nil, err
 	}
-	var out []Comment
+	var out []store.Comment
 	for _, it := range r.Items {
 		s := it.Snippet.TopLevelComment.Snippet
-		out = append(out, Comment{ExternalID: it.ID, Author: s.AuthorDisplayName, AuthorID: s.AuthorChannelID.Value, Text: s.TextOriginal})
+		out = append(out, store.Comment{ExternalID: it.ID, Author: s.AuthorDisplayName, AuthorID: s.AuthorChannelID.Value, Text: s.TextOriginal})
 	}
 	return out, nil
 }
 
 // Reply answers a top-level comment; commentID is the thread id from Comments.
-func (y *youtube) Reply(ctx context.Context, tok string, _ Connection, commentID, text string) error {
+func (y *youtube) Reply(ctx context.Context, tok string, _ store.Connection, commentID, text string) error {
 	body := map[string]any{"snippet": map[string]any{"parentId": commentID, "textOriginal": text}}
-	_, err := call(ctx, "POST", ytAPI+"/comments?part=snippet", bearer(tok), body, nil)
+	_, err := httpx.Call(ctx, "POST", ytAPI+"/comments?part=snippet", httpx.Bearer(tok), body, nil)
 	return err
 }
 
-func (y *youtube) Stats(ctx context.Context, tok string, _ Connection, postID string) (Stats, error) {
+func (y *youtube) Stats(ctx context.Context, tok string, _ store.Connection, postID string) (store.Stats, error) {
 	var r struct {
 		Items []struct {
 			Statistics struct {
@@ -138,12 +141,12 @@ func (y *youtube) Stats(ctx context.Context, tok string, _ Connection, postID st
 			}
 		}
 	}
-	if _, err := call(ctx, "GET", ytAPI+"/videos?part=statistics&id="+url.QueryEscape(postID), bearer(tok), nil, &r); err != nil {
-		return Stats{}, err
+	if _, err := httpx.Call(ctx, "GET", ytAPI+"/videos?part=statistics&id="+url.QueryEscape(postID), httpx.Bearer(tok), nil, &r); err != nil {
+		return store.Stats{}, err
 	}
 	if len(r.Items) == 0 {
-		return Stats{}, errors.New("youtube: video not found")
+		return store.Stats{}, errors.New("youtube: video not found")
 	}
 	s := r.Items[0].Statistics
-	return Stats{Views: s.Views, Likes: s.Likes, Replies: s.Comments}, nil
+	return store.Stats{Views: s.Views, Likes: s.Likes, Replies: s.Comments}, nil
 }

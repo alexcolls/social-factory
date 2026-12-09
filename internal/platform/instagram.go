@@ -1,4 +1,4 @@
-package main
+package platform
 
 import (
 	"context"
@@ -8,6 +8,9 @@ import (
 	"time"
 
 	"golang.org/x/oauth2"
+
+	"github.com/alexcolls/the-social-factory/internal/httpx"
+	"github.com/alexcolls/the-social-factory/internal/store"
 )
 
 // Instagram Reels via the Instagram API with Instagram Login (no Facebook Page needed).
@@ -40,7 +43,7 @@ func (g *instagram) Exchange(ctx context.Context, redirect, code, _ string) ([]L
 	var raw json.RawMessage
 	form := url.Values{"client_id": {g.id}, "client_secret": {g.secret}, "grant_type": {"authorization_code"},
 		"redirect_uri": {redirect}, "code": {code}}
-	if _, err := call(ctx, "POST", "https://api.instagram.com/oauth/access_token", nil, form, &raw); err != nil {
+	if _, err := httpx.Call(ctx, "POST", "https://api.instagram.com/oauth/access_token", nil, form, &raw); err != nil {
 		return nil, err
 	}
 	var short struct {
@@ -51,16 +54,16 @@ func (g *instagram) Exchange(ctx context.Context, redirect, code, _ string) ([]L
 	}
 	var long igToken
 	q := url.Values{"grant_type": {"ig_exchange_token"}, "client_secret": {g.secret}, "access_token": {short.AccessToken}}
-	if _, err := call(ctx, "GET", "https://graph.instagram.com/access_token?"+q.Encode(), nil, nil, &long); err != nil {
+	if _, err := httpx.Call(ctx, "GET", "https://graph.instagram.com/access_token?"+q.Encode(), nil, nil, &long); err != nil {
 		return nil, err
 	}
 	var meRaw json.RawMessage
-	if _, err := call(ctx, "GET", igGraph+"/me?fields=user_id,username&access_token="+url.QueryEscape(long.AccessToken), nil, nil, &meRaw); err != nil {
+	if _, err := httpx.Call(ctx, "GET", igGraph+"/me?fields=user_id,username&access_token="+url.QueryEscape(long.AccessToken), nil, nil, &meRaw); err != nil {
 		return nil, err
 	}
 	var me struct {
-		UserID   flexID `json:"user_id"` // the professional account id used for publishing
-		Username string `json:"username"`
+		UserID   httpx.FlexID `json:"user_id"` // the professional account id used for publishing
+		Username string       `json:"username"`
 	}
 	if err := unwrapData(meRaw, &me); err != nil || me.UserID == "" {
 		return nil, errors.New("instagram: could not read the account id")
@@ -84,26 +87,26 @@ func (g *instagram) Refresh(ctx context.Context, t *oauth2.Token) (*oauth2.Token
 	}
 	var nt igToken
 	q := url.Values{"grant_type": {"ig_refresh_token"}, "access_token": {t.AccessToken}}
-	if _, err := call(ctx, "GET", "https://graph.instagram.com/refresh_access_token?"+q.Encode(), nil, nil, &nt); err != nil {
+	if _, err := httpx.Call(ctx, "GET", "https://graph.instagram.com/refresh_access_token?"+q.Encode(), nil, nil, &nt); err != nil {
 		return nil, err
 	}
 	return nt.token(), nil
 }
 
-func (g *instagram) Publish(ctx context.Context, tok string, c Connection, clip Clip, v Video) (string, string, error) {
+func (g *instagram) Publish(ctx context.Context, tok string, c store.Connection, clip store.Clip, v Video) (string, string, error) {
 	var ctr struct{ ID string }
 	form := url.Values{"media_type": {"REELS"}, "video_url": {v.URL}, "caption": {clip.Text(2200)},
 		"share_to_feed": {"true"}, "is_ai_generated": {"true"}, "access_token": {tok}}
-	if _, err := call(ctx, "POST", igGraph+"/"+c.ExternalID+"/media", nil, form, &ctr); err != nil {
+	if _, err := httpx.Call(ctx, "POST", igGraph+"/"+c.ExternalID+"/media", nil, form, &ctr); err != nil {
 		return "", "", err
 	}
-	err := poll(ctx, 15*time.Second, 20, func() (bool, error) {
+	err := httpx.Poll(ctx, 15*time.Second, 20, func() (bool, error) {
 		var s struct {
 			StatusCode string `json:"status_code"`
 			Status     string `json:"status"`
 		}
 		u := igGraph + "/" + ctr.ID + "?fields=status_code,status&access_token=" + url.QueryEscape(tok)
-		if _, err := call(ctx, "GET", u, nil, nil, &s); err != nil {
+		if _, err := httpx.Call(ctx, "GET", u, nil, nil, &s); err != nil {
 			return false, err
 		}
 		switch s.StatusCode {
@@ -118,16 +121,16 @@ func (g *instagram) Publish(ctx context.Context, tok string, c Connection, clip 
 		return "", "", err
 	}
 	var media struct{ ID string }
-	if _, err := call(ctx, "POST", igGraph+"/"+c.ExternalID+"/media_publish", nil,
+	if _, err := httpx.Call(ctx, "POST", igGraph+"/"+c.ExternalID+"/media_publish", nil,
 		url.Values{"creation_id": {ctr.ID}, "access_token": {tok}}, &media); err != nil {
 		return "", "", err
 	}
 	var link struct{ Permalink string }
-	call(ctx, "GET", igGraph+"/"+media.ID+"?fields=permalink&access_token="+url.QueryEscape(tok), nil, nil, &link) // best effort
+	httpx.Call(ctx, "GET", igGraph+"/"+media.ID+"?fields=permalink&access_token="+url.QueryEscape(tok), nil, nil, &link) // best effort
 	return media.ID, link.Permalink, nil
 }
 
-func (g *instagram) Comments(ctx context.Context, tok string, _ Connection, postID string) ([]Comment, error) {
+func (g *instagram) Comments(ctx context.Context, tok string, _ store.Connection, postID string) ([]store.Comment, error) {
 	var r struct {
 		Data []struct {
 			ID, Text, Username string
@@ -135,32 +138,32 @@ func (g *instagram) Comments(ctx context.Context, tok string, _ Connection, post
 		}
 	}
 	u := igGraph + "/" + postID + "/comments?fields=id,text,username,from&access_token=" + url.QueryEscape(tok)
-	if _, err := call(ctx, "GET", u, nil, nil, &r); err != nil {
+	if _, err := httpx.Call(ctx, "GET", u, nil, nil, &r); err != nil {
 		return nil, err
 	}
-	var out []Comment
+	var out []store.Comment
 	for _, d := range r.Data {
 		author := d.Username
 		if author == "" {
 			author = d.From.Username
 		}
-		out = append(out, Comment{ExternalID: d.ID, Author: author, AuthorID: d.From.ID, Text: d.Text})
+		out = append(out, store.Comment{ExternalID: d.ID, Author: author, AuthorID: d.From.ID, Text: d.Text})
 	}
 	return out, nil
 }
 
-func (g *instagram) Reply(ctx context.Context, tok string, _ Connection, commentID, text string) error {
-	_, err := call(ctx, "POST", igGraph+"/"+commentID+"/replies", nil, url.Values{"message": {text}, "access_token": {tok}}, nil)
+func (g *instagram) Reply(ctx context.Context, tok string, _ store.Connection, commentID, text string) error {
+	_, err := httpx.Call(ctx, "POST", igGraph+"/"+commentID+"/replies", nil, url.Values{"message": {text}, "access_token": {tok}}, nil)
 	return err
 }
 
 // Stats reads likes and comments; views need the extra insights permission, so they're left out.
-func (g *instagram) Stats(ctx context.Context, tok string, _ Connection, postID string) (Stats, error) {
+func (g *instagram) Stats(ctx context.Context, tok string, _ store.Connection, postID string) (store.Stats, error) {
 	var r struct {
 		Likes    int64 `json:"like_count"`
 		Comments int64 `json:"comments_count"`
 	}
 	u := igGraph + "/" + postID + "?fields=like_count,comments_count&access_token=" + url.QueryEscape(tok)
-	_, err := call(ctx, "GET", u, nil, nil, &r)
-	return Stats{Likes: r.Likes, Replies: r.Comments}, err
+	_, err := httpx.Call(ctx, "GET", u, nil, nil, &r)
+	return store.Stats{Likes: r.Likes, Replies: r.Comments}, err
 }

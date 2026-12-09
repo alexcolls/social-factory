@@ -1,0 +1,23 @@
+{{define "login"}}<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>{{if eq .Mode "signup"}}Sign up{{else}}Log in{{end}}</title>
+<style>:root{color-scheme:light dark}body{font:15px system-ui,sans-serif;max-width:320px;margin:15vh auto}input,button{width:100%;margin:.3rem 0;padding:.4rem;font:inherit;box-sizing:border-box}</style>
+</head><body>
+<h1>Social Factory</h1>
+{{if .Error}}<p role="alert">{{.Error}}</p>{{end}}
+{{if eq .Mode "signup"}}
+<form method="post" action="/signup">
+<label>Invite code <input name="code" required autocomplete="off"></label>
+<label>Email <input name="email" type="email" autocomplete="username" required></label>
+<label>Password (10+ characters) <input name="password" type="password" autocomplete="new-password" minlength="10" maxlength="72" required></label>
+<button>Create owner account</button>
+</form>
+<p><a href="/login">Log in instead</a></p>
+{{else}}
+<form method="post" action="/login">
+<label>Email <input name="email" type="email" autocomplete="username" required></label>
+<label>Password <input name="password" type="password" autocomplete="current-password" required></label>
+<button>Log in</button>
+</form>
+{{if .Signup}}<p><a href="/signup">Have an invite code? Sign up</a></p>{{end}}
+{{end}}
+</body></html>{{end}}

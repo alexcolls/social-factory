@@ -3,7 +3,7 @@ WORKDIR /src
 COPY go.mod go.sum ./
 RUN go mod download
 COPY . .
-RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /sf . && mkdir /data
+RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /sf ./cmd/the-social-factory && mkdir /data
 
 # distroless/static has CA certs and tzdata (account time zones) and runs as nonroot.
 FROM gcr.io/distroless/static-debian12:nonroot

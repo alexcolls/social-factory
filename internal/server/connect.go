@@ -1,66 +1,20 @@
-package main
+package server
 
 import (
 	"context"
+	"crypto/aes"
+	"crypto/cipher"
 	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"net/http"
-	"os"
 	"strconv"
-	"strings"
 	"time"
 
 	"golang.org/x/oauth2"
+
+	"github.com/alexcolls/the-social-factory/internal/store"
 )
-
-var ErrUnsupported = errors.New("not supported by this platform's API")
-
-// Platform is one social network's official API.
-type Platform interface {
-	Name() string
-	AuthURL(redirect, state, verifier string) string
-	// Exchange turns the OAuth code into one or more connectable accounts (a Facebook login can manage several Pages).
-	Exchange(ctx context.Context, redirect, code, verifier string) ([]Linked, error)
-	// Refresh returns a fresh token, or t itself when it's still good.
-	Refresh(ctx context.Context, t *oauth2.Token) (*oauth2.Token, error)
-	Publish(ctx context.Context, tok string, c Connection, clip Clip, v Video) (id, url string, err error)
-	Comments(ctx context.Context, tok string, c Connection, postID string) ([]Comment, error)
-	Reply(ctx context.Context, tok string, c Connection, commentID, text string) error
-	Stats(ctx context.Context, tok string, c Connection, postID string) (Stats, error) // ErrUnsupported if none
-}
-
-// Video is the clip to publish: its bytes, and a signed public link for APIs that fetch by URL.
-type Video struct {
-	Data []byte
-	URL  string
-}
-
-type Linked struct {
-	ExternalID, Handle string
-	Token              *oauth2.Token
-}
-
-// loadPlatforms enables each platform whose <NAME>_CLIENT_ID and <NAME>_CLIENT_SECRET are set.
-func loadPlatforms() map[string]Platform {
-	makers := map[string]func(id, secret string) Platform{
-		"youtube":   newYouTube,
-		"instagram": newInstagram,
-		"facebook":  newFacebook,
-		"tiktok":    newTikTok,
-		"linkedin":  newLinkedIn,
-		"x":         newX,
-	}
-	out := map[string]Platform{}
-	for name, mk := range makers {
-		env := strings.ToUpper(name)
-		id, secret := os.Getenv(env+"_CLIENT_ID"), os.Getenv(env+"_CLIENT_SECRET")
-		if id != "" && secret != "" {
-			out[name] = mk(id, secret)
-		}
-	}
-	return out
-}
 
 func (a *App) redirectURL(platform string) string {
 	return a.cfg.BaseURL + "/oauth/" + platform + "/callback"
@@ -74,7 +28,7 @@ func (a *App) connect(w http.ResponseWriter, r *http.Request, owner int64) {
 		return
 	}
 	accID, _ := strconv.ParseInt(r.FormValue("account"), 10, 64)
-	if _, err := a.account(owner, accID); err != nil {
+	if _, err := a.db.Account(owner, accID); err != nil {
 		http.NotFound(w, r)
 		return
 	}
@@ -125,7 +79,7 @@ func (a *App) oauthCallback(w http.ResponseWriter, r *http.Request, owner int64)
 }
 
 // token returns a usable access token for a connection, refreshing and re-saving it when needed.
-func (a *App) token(ctx context.Context, c Connection) (string, error) {
+func (a *App) token(ctx context.Context, c store.Connection) (string, error) {
 	p, ok := a.platforms[c.Platform]
 	if !ok {
 		return "", errors.New(c.Platform + " is not configured")
@@ -150,38 +104,30 @@ func (a *App) token(ctx context.Context, c Connection) (string, error) {
 	return nt.AccessToken, nil
 }
 
-// std covers providers that follow OAuth 2.0 closely enough for x/oauth2 (Google, LinkedIn, X).
-type std struct {
-	name string
-	cfg  oauth2.Config
-	pkce bool
-	opts []oauth2.AuthCodeOption
+// seal/open encrypt OAuth tokens at rest with AES-256-GCM (APP_KEY).
+func (a *App) seal(plain []byte) []byte {
+	gcm := a.gcm()
+	nonce := make([]byte, gcm.NonceSize())
+	rand.Read(nonce)
+	return gcm.Seal(nonce, nonce, plain, nil)
 }
 
-func (s *std) Name() string { return s.name }
-
-func (s *std) conf(redirect string) *oauth2.Config {
-	c := s.cfg
-	c.RedirectURL = redirect
-	return &c
-}
-
-func (s *std) AuthURL(redirect, state, verifier string) string {
-	opts := s.opts
-	if s.pkce {
-		opts = append(opts[:len(opts):len(opts)], oauth2.S256ChallengeOption(verifier))
+func (a *App) open(box []byte) ([]byte, error) {
+	gcm := a.gcm()
+	if len(box) < gcm.NonceSize() {
+		return nil, errors.New("sealed token too short")
 	}
-	return s.conf(redirect).AuthCodeURL(state, opts...)
+	return gcm.Open(nil, box[:gcm.NonceSize()], box[gcm.NonceSize():], nil)
 }
 
-func (s *std) exchange(ctx context.Context, redirect, code, verifier string) (*oauth2.Token, error) {
-	var opts []oauth2.AuthCodeOption
-	if s.pkce {
-		opts = append(opts, oauth2.VerifierOption(verifier))
+func (a *App) gcm() cipher.AEAD {
+	block, err := aes.NewCipher(a.cfg.Key) // key length is checked at startup
+	if err != nil {
+		panic(err)
 	}
-	return s.conf(redirect).Exchange(ctx, code, opts...)
-}
-
-func (s *std) Refresh(ctx context.Context, t *oauth2.Token) (*oauth2.Token, error) {
-	return s.cfg.TokenSource(ctx, t).Token()
+	gcm, err := cipher.NewGCM(block)
+	if err != nil {
+		panic(err)
+	}
+	return gcm
 }

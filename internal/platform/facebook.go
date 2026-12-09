@@ -1,4 +1,4 @@
-package main
+package platform
 
 import (
 	"context"
@@ -7,6 +7,9 @@ import (
 	"strconv"
 
 	"golang.org/x/oauth2"
+
+	"github.com/alexcolls/the-social-factory/internal/httpx"
+	"github.com/alexcolls/the-social-factory/internal/store"
 )
 
 // Facebook Page Reels via the Graph API. One Facebook login links every Page the user manages;
@@ -33,11 +36,11 @@ func (f *facebook) Exchange(ctx context.Context, redirect, code, _ string) ([]Li
 		AccessToken string `json:"access_token"`
 	}
 	q := url.Values{"client_id": {f.id}, "client_secret": {f.secret}, "redirect_uri": {redirect}, "code": {code}}
-	if _, err := call(ctx, "GET", fbGraph+"/oauth/access_token?"+q.Encode(), nil, nil, &short); err != nil {
+	if _, err := httpx.Call(ctx, "GET", fbGraph+"/oauth/access_token?"+q.Encode(), nil, nil, &short); err != nil {
 		return nil, err
 	}
 	q = url.Values{"grant_type": {"fb_exchange_token"}, "client_id": {f.id}, "client_secret": {f.secret}, "fb_exchange_token": {short.AccessToken}}
-	if _, err := call(ctx, "GET", fbGraph+"/oauth/access_token?"+q.Encode(), nil, nil, &long); err != nil {
+	if _, err := httpx.Call(ctx, "GET", fbGraph+"/oauth/access_token?"+q.Encode(), nil, nil, &long); err != nil {
 		return nil, err
 	}
 	var pages struct {
@@ -47,7 +50,7 @@ func (f *facebook) Exchange(ctx context.Context, redirect, code, _ string) ([]Li
 		}
 	}
 	// ponytail: first page of results (25 Pages); follow paging.next if someone manages more.
-	if _, err := call(ctx, "GET", fbGraph+"/me/accounts?fields=id,name,access_token&access_token="+url.QueryEscape(long.AccessToken), nil, nil, &pages); err != nil {
+	if _, err := httpx.Call(ctx, "GET", fbGraph+"/me/accounts?fields=id,name,access_token&access_token="+url.QueryEscape(long.AccessToken), nil, nil, &pages); err != nil {
 		return nil, err
 	}
 	if len(pages.Data) == 0 {
@@ -62,12 +65,12 @@ func (f *facebook) Exchange(ctx context.Context, redirect, code, _ string) ([]Li
 
 func (f *facebook) Refresh(_ context.Context, t *oauth2.Token) (*oauth2.Token, error) { return t, nil }
 
-func (f *facebook) Publish(ctx context.Context, tok string, c Connection, clip Clip, v Video) (string, string, error) {
+func (f *facebook) Publish(ctx context.Context, tok string, c store.Connection, clip store.Clip, v Video) (string, string, error) {
 	var start struct {
 		VideoID   string `json:"video_id"`
 		UploadURL string `json:"upload_url"`
 	}
-	if _, err := call(ctx, "POST", fbGraph+"/"+c.ExternalID+"/video_reels", nil,
+	if _, err := httpx.Call(ctx, "POST", fbGraph+"/"+c.ExternalID+"/video_reels", nil,
 		url.Values{"upload_phase": {"start"}, "access_token": {tok}}, &start); err != nil {
 		return "", "", err
 	}
@@ -76,7 +79,7 @@ func (f *facebook) Publish(ctx context.Context, tok string, c Connection, clip C
 	}
 	hdr := map[string]string{"Authorization": "OAuth " + tok, "offset": "0", "file_size": strconv.Itoa(len(v.Data)),
 		"Content-Type": "application/octet-stream"}
-	if _, err := call(ctx, "POST", start.UploadURL, hdr, v.Data, nil); err != nil {
+	if _, err := httpx.Call(ctx, "POST", start.UploadURL, hdr, v.Data, nil); err != nil {
 		return "", "", err
 	}
 	var fin struct {
@@ -84,8 +87,8 @@ func (f *facebook) Publish(ctx context.Context, tok string, c Connection, clip C
 		PostID  string `json:"post_id"`
 	}
 	form := url.Values{"upload_phase": {"finish"}, "video_id": {start.VideoID}, "video_state": {"PUBLISHED"},
-		"description": {clip.Text(0)}, "title": {trunc(clip.Hook, 100)}, "is_ai_generated": {"true"}, "access_token": {tok}}
-	if _, err := call(ctx, "POST", fbGraph+"/"+c.ExternalID+"/video_reels", nil, form, &fin); err != nil {
+		"description": {clip.Text(0)}, "title": {httpx.Trunc(clip.Hook, 100)}, "is_ai_generated": {"true"}, "access_token": {tok}}
+	if _, err := httpx.Call(ctx, "POST", fbGraph+"/"+c.ExternalID+"/video_reels", nil, form, &fin); err != nil {
 		return "", "", err
 	}
 	if !fin.Success {
@@ -99,7 +102,7 @@ func (f *facebook) Publish(ctx context.Context, tok string, c Connection, clip C
 	return id, "https://www.facebook.com/reel/" + start.VideoID, nil
 }
 
-func (f *facebook) Comments(ctx context.Context, tok string, _ Connection, postID string) ([]Comment, error) {
+func (f *facebook) Comments(ctx context.Context, tok string, _ store.Connection, postID string) ([]store.Comment, error) {
 	var r struct {
 		Data []struct {
 			ID, Message string
@@ -107,22 +110,22 @@ func (f *facebook) Comments(ctx context.Context, tok string, _ Connection, postI
 		}
 	}
 	u := fbGraph + "/" + postID + "/comments?filter=toplevel&fields=id,message,from&access_token=" + url.QueryEscape(tok)
-	if _, err := call(ctx, "GET", u, nil, nil, &r); err != nil {
+	if _, err := httpx.Call(ctx, "GET", u, nil, nil, &r); err != nil {
 		return nil, err
 	}
-	var out []Comment
+	var out []store.Comment
 	for _, d := range r.Data {
-		out = append(out, Comment{ExternalID: d.ID, Author: d.From.Name, AuthorID: d.From.ID, Text: d.Message})
+		out = append(out, store.Comment{ExternalID: d.ID, Author: d.From.Name, AuthorID: d.From.ID, Text: d.Message})
 	}
 	return out, nil
 }
 
-func (f *facebook) Reply(ctx context.Context, tok string, _ Connection, commentID, text string) error {
-	_, err := call(ctx, "POST", fbGraph+"/"+commentID+"/comments", nil, url.Values{"message": {text}, "access_token": {tok}}, nil)
+func (f *facebook) Reply(ctx context.Context, tok string, _ store.Connection, commentID, text string) error {
+	_, err := httpx.Call(ctx, "POST", fbGraph+"/"+commentID+"/comments", nil, url.Values{"message": {text}, "access_token": {tok}}, nil)
 	return err
 }
 
 // Stats: Meta doesn't document engagement counts for Page reels, so they aren't read.
-func (f *facebook) Stats(context.Context, string, Connection, string) (Stats, error) {
-	return Stats{}, ErrUnsupported
+func (f *facebook) Stats(context.Context, string, store.Connection, string) (store.Stats, error) {
+	return store.Stats{}, ErrUnsupported
 }

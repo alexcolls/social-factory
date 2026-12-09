@@ -1,4 +1,5 @@
-package main
+// Package openrouter asks a model on OpenRouter for a reply that matches a JSON schema.
+package openrouter
 
 import (
 	"context"
@@ -6,12 +7,14 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+
+	"github.com/alexcolls/the-social-factory/internal/httpx"
 )
 
-type OpenRouter struct{ URL, Key string }
+type Client struct{ URL, Key string }
 
 // JSON asks model for a reply that matches schema and decodes it into out.
-func (o *OpenRouter) JSON(ctx context.Context, model, system, user, name string, schema, out any) error {
+func (c *Client) JSON(ctx context.Context, model, system, user, name string, schema, out any) error {
 	req := map[string]any{
 		"model": model,
 		"messages": []map[string]string{
@@ -29,7 +32,7 @@ func (o *OpenRouter) JSON(ctx context.Context, model, system, user, name string,
 		} `json:"choices"`
 		Error *struct{ Message string } `json:"error"`
 	}
-	if _, err := call(ctx, "POST", o.URL+"/chat/completions", bearer(o.Key), req, &resp); err != nil {
+	if _, err := httpx.Call(ctx, "POST", c.URL+"/chat/completions", httpx.Bearer(c.Key), req, &resp); err != nil {
 		return err
 	}
 	if resp.Error != nil {
@@ -39,10 +42,10 @@ func (o *OpenRouter) JSON(ctx context.Context, model, system, user, name string,
 		return errors.New("openrouter: no choices")
 	}
 	// Some models wrap JSON in a code fence even with a schema.
-	c := strings.TrimSpace(resp.Choices[0].Message.Content)
-	c = strings.TrimPrefix(strings.TrimPrefix(c, "```json"), "```")
-	c = strings.TrimSuffix(c, "```")
-	if err := json.Unmarshal([]byte(c), out); err != nil {
+	content := strings.TrimSpace(resp.Choices[0].Message.Content)
+	content = strings.TrimPrefix(strings.TrimPrefix(content, "```json"), "```")
+	content = strings.TrimSuffix(content, "```")
+	if err := json.Unmarshal([]byte(content), out); err != nil {
 		return fmt.Errorf("openrouter: bad JSON from %s: %w", model, err)
 	}
 	return nil

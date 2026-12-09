@@ -1,10 +1,9 @@
-package main
+// Package auth is the owners' login: bcrypt passwords, cookie sessions kept in the database, and a
+// lockout after repeated failures.
+package auth
 
 import (
-	"crypto/aes"
-	"crypto/cipher"
 	"crypto/rand"
-	"database/sql"
 	"errors"
 	"net/http"
 	"net/mail"
@@ -13,18 +12,36 @@ import (
 	"time"
 
 	"golang.org/x/crypto/bcrypt"
+
+	"github.com/alexcolls/the-social-factory/internal/store"
 )
 
 const sessionCookie = "sf_session"
 const sessionTTL = 30 * 24 * time.Hour
 
+// MaxFailures failed attempts within failWindow lock a key (an email, or the signup code) for failWindow.
+const MaxFailures, failWindow = 10, 15 * time.Minute
+
 var dummyHash, _ = bcrypt.GenerateFromPassword([]byte("timing-equalizer"), bcrypt.DefaultCost)
 
-var errEmailTaken = errors.New("that email is already registered")
+var ErrEmailTaken = errors.New("that email is already registered")
 
-// addOwner creates an owner. replace (CLI only) resets an existing owner's password;
+type Auth struct {
+	db     *store.DB
+	secure bool // session cookie only over HTTPS
+
+	// ponytail: in-memory, resets on restart; fine for one server.
+	mu       sync.Mutex
+	failures map[string][]time.Time
+}
+
+func New(db *store.DB, secure bool) *Auth {
+	return &Auth{db: db, secure: secure, failures: map[string][]time.Time{}}
+}
+
+// AddOwner creates an owner. replace (CLI only) resets an existing owner's password;
 // signup never does, so it can't take over an account.
-func (a *App) addOwner(email, password string, replace bool) error {
+func (a *Auth) AddOwner(email, password string, replace bool) error {
 	email = strings.ToLower(strings.TrimSpace(email))
 	if addr, err := mail.ParseAddress(email); err != nil || addr.Address != email {
 		return errors.New("not a valid email address")
@@ -45,25 +62,17 @@ func (a *App) addOwner(email, password string, replace bool) error {
 		return err
 	}
 	if n, _ := res.RowsAffected(); n == 0 {
-		return errEmailTaken
+		return ErrEmailTaken
 	}
 	return nil
 }
 
-// failures counts recent failed logins per email; after maxFailures the email is locked for failWindow.
-// ponytail: in-memory, resets on restart; fine for one server.
-var failures = struct {
-	sync.Mutex
-	m map[string][]time.Time
-}{m: map[string][]time.Time{}}
-
-const maxFailures, failWindow = 10, 15 * time.Minute
-
-func lockedOut(email string, now time.Time, failed bool) bool {
-	failures.Lock()
-	defer failures.Unlock()
-	recent := failures.m[email][:0]
-	for _, t := range failures.m[email] {
+// LockedOut records a failure for key when failed is set, and reports whether key is locked.
+func (a *Auth) LockedOut(key string, now time.Time, failed bool) bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	recent := a.failures[key][:0]
+	for _, t := range a.failures[key] {
 		if now.Sub(t) < failWindow {
 			recent = append(recent, t)
 		}
@@ -71,26 +80,27 @@ func lockedOut(email string, now time.Time, failed bool) bool {
 	if failed {
 		recent = append(recent, now)
 	}
-	failures.m[email] = recent
+	a.failures[key] = recent
 	if len(recent) == 0 {
-		delete(failures.m, email)
+		delete(a.failures, key)
 	}
-	return len(recent) >= maxFailures
+	return len(recent) >= MaxFailures
 }
 
-func (a *App) login(w http.ResponseWriter, email, password string) bool {
+// Login checks the password and, when it's right, sets the session cookie.
+func (a *Auth) Login(w http.ResponseWriter, email, password string) bool {
 	email = strings.ToLower(strings.TrimSpace(email))
-	if lockedOut(email, time.Now(), false) {
+	if a.LockedOut(email, time.Now(), false) {
 		return false
 	}
 	ok := a.checkLogin(w, email, password)
 	if !ok {
-		lockedOut(email, time.Now(), true)
+		a.LockedOut(email, time.Now(), true)
 	}
 	return ok
 }
 
-func (a *App) checkLogin(w http.ResponseWriter, email, password string) bool {
+func (a *Auth) checkLogin(w http.ResponseWriter, email, password string) bool {
 	var id int64
 	var hash []byte
 	err := a.db.QueryRow(`SELECT id, pw_hash FROM owners WHERE email=?`, email).Scan(&id, &hash)
@@ -110,19 +120,20 @@ func (a *App) checkLogin(w http.ResponseWriter, email, password string) bool {
 	}
 	http.SetCookie(w, &http.Cookie{
 		Name: sessionCookie, Value: token, Path: "/", Expires: exp,
-		HttpOnly: true, SameSite: http.SameSiteLaxMode, Secure: strings.HasPrefix(a.cfg.BaseURL, "https://"),
+		HttpOnly: true, SameSite: http.SameSiteLaxMode, Secure: a.secure,
 	})
 	return true
 }
 
-func (a *App) logout(w http.ResponseWriter, r *http.Request) {
+func (a *Auth) Logout(w http.ResponseWriter, r *http.Request) {
 	if c, err := r.Cookie(sessionCookie); err == nil {
 		a.db.Exec(`DELETE FROM sessions WHERE token=?`, c.Value)
 	}
 	http.SetCookie(w, &http.Cookie{Name: sessionCookie, Path: "/", MaxAge: -1})
 }
 
-func (a *App) ownerID(r *http.Request) (int64, bool) {
+// Owner is the logged-in owner's id.
+func (a *Auth) Owner(r *http.Request) (int64, bool) {
 	c, err := r.Cookie(sessionCookie)
 	if err != nil {
 		return 0, false
@@ -132,10 +143,10 @@ func (a *App) ownerID(r *http.Request) (int64, bool) {
 	return id, err == nil
 }
 
-// authed wraps a handler that needs a logged-in owner.
-func (a *App) authed(h func(w http.ResponseWriter, r *http.Request, owner int64)) http.HandlerFunc {
+// Require wraps a handler that needs a logged-in owner; anyone else goes to /login.
+func (a *Auth) Require(h func(w http.ResponseWriter, r *http.Request, owner int64)) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		owner, ok := a.ownerID(r)
+		owner, ok := a.Owner(r)
 		if !ok {
 			http.Redirect(w, r, "/login", http.StatusSeeOther)
 			return
@@ -143,33 +154,3 @@ func (a *App) authed(h func(w http.ResponseWriter, r *http.Request, owner int64)
 		h(w, r, owner)
 	}
 }
-
-// seal/open encrypt OAuth tokens at rest with AES-256-GCM (APP_KEY).
-func (a *App) seal(plain []byte) []byte {
-	gcm := a.gcm()
-	nonce := make([]byte, gcm.NonceSize())
-	rand.Read(nonce)
-	return gcm.Seal(nonce, nonce, plain, nil)
-}
-
-func (a *App) open(box []byte) ([]byte, error) {
-	gcm := a.gcm()
-	if len(box) < gcm.NonceSize() {
-		return nil, errors.New("sealed token too short")
-	}
-	return gcm.Open(nil, box[:gcm.NonceSize()], box[gcm.NonceSize():], nil)
-}
-
-func (a *App) gcm() cipher.AEAD {
-	block, err := aes.NewCipher(a.cfg.Key) // key length is checked at startup
-	if err != nil {
-		panic(err)
-	}
-	gcm, err := cipher.NewGCM(block)
-	if err != nil {
-		panic(err)
-	}
-	return gcm
-}
-
-func notFound(err error) bool { return errors.Is(err, sql.ErrNoRows) }
